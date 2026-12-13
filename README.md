@@ -8,7 +8,19 @@
 
 **GridDesk is an offline spreadsheet app built for Android tablets.** On a large screen, you can edit a formula above the grid, compare values across frozen columns and check totals in the status bar without leaving the worksheet.
 
+![GridDesk tablet editor showing the Home ribbon, formula bar, formatted Household Budget sheet, chart, scrollbars and status bar](docs/images/tablet-editor-light.png)
+
 GridDesk is the spreadsheet app in Desk Suite. Its Kotlin and Jetpack Compose interface adapts to landscape and portrait layouts. The Rust engine opens workbooks and calculates formulas on your device. No account is required.
+
+## Tablet views
+
+| Tablet Home & Pinned Folders | Dark Sheet & Live Selection Stats |
+| :---: | :---: |
+| ![GridDesk tablet Home screen with navigation rail, quick actions, folder pinning and recent workbooks](docs/images/tablet-home.png) | ![GridDesk tablet editor in Dark Sheet mode showing range selection stats in the status bar, preserved conditional formatting colors and chart contrast](docs/images/tablet-editor-dark.png) |
+
+| Formulas, Sparklines & Charts |
+| :---: |
+| ![GridDesk Quarterly Sales Dashboard showing the Formulas ribbon, filtered table, data bars, sparklines, bar chart and pie chart](docs/images/tablet-formulas.png) |
 
 ## Working on a tablet
 
