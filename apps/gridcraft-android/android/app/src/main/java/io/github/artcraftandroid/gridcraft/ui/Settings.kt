@@ -56,10 +56,17 @@ private val OPEN_MATERIAL = listOf(
 @Composable
 fun SettingsScreen(vm: AppViewModel, engineVersion: String) {
     BackHandler { vm.closeSettings() }
+    SettingsContent(vm, engineVersion,
+        Modifier.fillMaxSize().background(GridColors.StatusBand).statusBarsPadding().navigationBarsPadding(),
+        onBack = vm::closeSettings)
+}
+
+@Composable
+internal fun SettingsContent(vm: AppViewModel, engineVersion: String, modifier: Modifier, onBack: (() -> Unit)? = null) {
     var picking by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(GridColors.StatusBand).statusBarsPadding().background(GridColors.SettingsBack).navigationBarsPadding()) {
+    Column(modifier.background(GridColors.SettingsBack)) {
         Row(Modifier.fillMaxWidth().height(56.dp).background(GridColors.Bar), verticalAlignment = Alignment.CenterVertically) {
-            BarButton(LucideIcons.ArrowLeft.glyph(), GridColors.OnBar, { vm.closeSettings() }, width = 56.dp, height = 56.dp, label = "Back")
+            if (onBack != null) BarButton(LucideIcons.ArrowLeft.glyph(), GridColors.OnBar, onBack, width = 56.dp, height = 56.dp, label = "Back")
             Text("Settings", color = GridColors.OnBar, fontSize = 20.sp, modifier = Modifier.padding(start = 16.dp))
         }
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -70,9 +77,11 @@ fun SettingsScreen(vm: AppViewModel, engineVersion: String) {
             SettingsSwitch("AutoSave", "Automatically save files", vm.autoSaveOn, vm::chooseAutoSave)
             SettingsLine()
             SettingsSection("About")
-            SettingsItem("GridCraft", "Version $engineVersion")
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            SettingsItem("GridDesk", "Version $version · GridCraft engine $engineVersion")
             Text(
-                "An open-source spreadsheet for Android, built on the GridCraft engine. It is not affiliated with or endorsed by Microsoft; Excel is a trademark of Microsoft.",
+                "Desk Suite spreadsheet for Android tablets. Based on GridCraft for Android (bearcraft-studios/gridcraft-android) by the ArtCraft Team and GridCraft (storytold/gridcraft) by storytold and contributors. MIT OR Apache-2.0.\n\nGridDesk is not affiliated with or endorsed by Microsoft. Excel is a trademark of Microsoft.",
                 color = GridColors.SettingsValue,
                 fontSize = 14.sp,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

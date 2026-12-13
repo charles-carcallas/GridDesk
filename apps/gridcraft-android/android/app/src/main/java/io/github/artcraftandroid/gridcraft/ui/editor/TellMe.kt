@@ -321,8 +321,8 @@ internal val TELL_ME_ITEMS: List<TellMeItem> = listOf(
     toggle("Toggle Sheet Right-to-Left Direction", "View", null, "arabic hebrew", on = { it.sheetView?.rightToLeft == true }) { vm ->
         vm.command("view.rightToLeft", json("on" to (vm.sheetView?.rightToLeft != true)))
     },
-    TellMeItem("Zoom In", "View", LucideIcons.ZoomIn.glyph(), "bigger magnify") { it.zoom = (it.zoom + 0.1f).coerceAtMost(4f) },
-    TellMeItem("Zoom Out", "View", LucideIcons.ZoomOut.glyph(), "smaller") { it.zoom = (it.zoom - 0.1f).coerceAtLeast(0.1f) },
+    TellMeItem("Zoom In", "View", LucideIcons.ZoomIn.glyph(), "bigger magnify") { it.zoom = stepZoom(it.zoom, 10) },
+    TellMeItem("Zoom Out", "View", LucideIcons.ZoomOut.glyph(), "smaller") { it.zoom = stepZoom(it.zoom, -10) },
     toggle("Freeze Panes", "View", LucideIcons.PanelsTopLeft.glyph(), "lock unfreeze", on = ::frozenPanes) { vm ->
         vm.command(if (frozenPanes(vm)) "view.unfreezePanes" else "view.freezePanes")
     },
@@ -482,7 +482,7 @@ private const val TELL_ME_SHOWN = 5
  * A command closes the palette; a page, a list or a split button's arrow opens on it.
  */
 @Composable
-internal fun TellMeSheet(vm: AppViewModel, modifier: Modifier = Modifier) {
+internal fun TellMeSheet(vm: AppViewModel, modifier: Modifier = Modifier, tablet: Boolean = false) {
     var query by remember { mutableStateOf("") }
     // what applies first, the greyed after, as the phone app lists them
     val matches = tellMeMatches(query).sortedBy { !it.enabled(vm) }.take(TELL_ME_SHOWN)
@@ -510,7 +510,11 @@ internal fun TellMeSheet(vm: AppViewModel, modifier: Modifier = Modifier) {
         (item.control as? TellMeControl.Field)?.set?.invoke(vm, text)
         Unit
     }
+    val search: () -> Unit = {
+        matches.firstOrNull { it.enabled(vm) && it.control !is TellMeControl.Field }?.let(pick)
+    }
     Column(modifier.background(GridColors.Surface)) {
+        if (tablet) TellMeField(query, { query = it }, search)
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = PALETTE_HEIGHT)) {
             if (query.isBlank()) {
                 val byName = TELL_ME_ITEMS.associateBy { it.label }
@@ -528,7 +532,7 @@ internal fun TellMeSheet(vm: AppViewModel, modifier: Modifier = Modifier) {
                 items(matches.size) { i -> TellMeRow(vm, matches[i], pick, open, set) }
             }
         }
-        TellMeField(query, { query = it }, { matches.firstOrNull { it.enabled(vm) && it.control !is TellMeControl.Field }?.let(pick) })
+        if (!tablet) TellMeField(query, { query = it }, search)
     }
 }
 

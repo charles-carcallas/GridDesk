@@ -1,9 +1,12 @@
 package io.github.artcraftandroid.gridcraft
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -12,6 +15,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
+import io.github.artcraftandroid.gridcraft.engine.PinnedFolders
 import io.github.artcraftandroid.gridcraft.engine.WorkbookFiles
 import io.github.artcraftandroid.gridcraft.ui.AppRoot
 import io.github.artcraftandroid.gridcraft.ui.AppViewModel
@@ -24,16 +28,25 @@ class MainActivity : ComponentActivity() {
 
     private val openWorkbook = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            // keep the right to write back to it
-            runCatching {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            vm.open(uri, writable = takePersistablePermission(uri) == true)
+        }
+    }
+
+    private val openFolder = registerForActivityResult(PersistableOpenDocumentTree()) { uri ->
+        if (uri != null) {
+            if (PinnedFolders.rootId(uri) == null || takePersistablePermission(uri) == null) {
+                vm.tell("Choose a folder that allows persistent access.")
+            } else {
+                vm.pinFolder(uri)
             }
-            vm.open(uri, writable = true)
         }
     }
 
     private val saveAs = registerForActivityResult(ActivityResultContracts.CreateDocument(WorkbookFiles.XLSX_TYPE)) { uri ->
-        if (uri != null) vm.saveTo(uri)
+        if (uri != null) {
+            takePersistablePermission(uri)
+            vm.saveTo(uri)
+        } else vm.cancelClose()
     }
 
     /** Insert › Pictures: the system's photo picker (no permission needed). */
@@ -76,7 +89,7 @@ class MainActivity : ComponentActivity() {
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
-                AppRoot(vm, onOpen = ::pickWorkbook)
+                AppRoot(vm, onOpen = ::pickWorkbook, onAddFolder = ::pickFolder)
             }
         }
         lifecycleScope.launch {
@@ -121,17 +134,50 @@ class MainActivity : ComponentActivity() {
 
     private fun pickWorkbook() = launchSafely { openWorkbook.launch(WorkbookFiles.OPEN_TYPES) }
 
+    private fun pickFolder() = launchSafely {
+        openFolder.launch(DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents"))
+    }
+
+    /** True for read/write, false for read-only, null if neither grant can be retained. */
+    private fun takePersistablePermission(uri: Uri): Boolean? {
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        return try {
+            contentResolver.takePersistableUriPermission(uri, read or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            true
+        } catch (_: SecurityException) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, read)
+                false
+            } catch (_: SecurityException) {
+                null
+            }
+        }
+    }
+
+    private class PersistableOpenDocumentTree : ActivityResultContracts.OpenDocumentTree() {
+        override fun createIntent(context: Context, input: Uri?): Intent {
+            return super.createIntent(context, input).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+                )
+            }
+        }
+    }
+
     private fun launchSafely(block: () -> Unit) {
         try {
             block()
         } catch (_: ActivityNotFoundException) {
-            vm.tell("No app on this phone can do that.")
+            vm.tell("No app on this device can do that.")
         } catch (_: SecurityException) {
-            vm.tell("GridCraft isn't allowed to do that.")
+            vm.tell("GridDesk isn't allowed to do that.")
         }
     }
 
-    /** Workbooks other apps open (VIEW) or hand over to edit (EDIT) with GridCraft. */
+    /** Workbooks other apps open (VIEW) or hand over to edit (EDIT) with GridDesk. */
     private fun handle(intent: Intent?) {
         val uri = intent?.data ?: return
         when (intent.action) {

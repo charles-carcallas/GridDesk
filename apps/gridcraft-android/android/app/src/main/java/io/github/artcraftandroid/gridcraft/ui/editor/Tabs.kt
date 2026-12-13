@@ -130,9 +130,9 @@ internal val PANEL_TITLES = mapOf(
 )
 
 /** Fonts the font list offers: the common ones, which the app draws with their open twins. */
-private val FONTS = listOf("Calibri", "Aptos", "Arial", "Cambria", "Courier New", "Times New Roman", "Verdana", "Georgia", "Tahoma", "Trebuchet MS")
+internal val FONTS = listOf("Calibri", "Aptos", "Arial", "Cambria", "Courier New", "Times New Roman", "Verdana", "Georgia", "Tahoma", "Trebuchet MS")
 
-private val SIZES = listOf(8f, 9f, 10f, 11f, 12f, 14f, 16f, 18f, 20f, 22f, 24f, 26f, 28f, 36f, 48f, 72f)
+internal val SIZES = listOf(8f, 9f, 10f, 11f, 12f, 14f, 16f, 18f, 20f, 22f, 24f, 26f, 28f, 36f, 48f, 72f)
 
 internal fun sizeLabel(s: Float): String = if (s % 1f == 0f) s.toInt().toString() else s.toString()
 
@@ -273,7 +273,7 @@ private fun DrawTab(vm: AppViewModel) {
 
 /** A pen of the strip, drawn standing in its colour; the one in hand stands higher. */
 @Composable
-private fun PenButton(pen: io.github.artcraftandroid.gridcraft.ui.Pen, held: Boolean, onClick: () -> Unit) {
+internal fun PenButton(pen: io.github.artcraftandroid.gridcraft.ui.Pen, held: Boolean, onClick: () -> Unit) {
     val ink = Color(android.graphics.Color.parseColor(pen.color))
     val body = GridColors.OnStrip
     androidx.compose.foundation.Canvas(Modifier.width(56.dp).fillMaxHeight().clickable(onClick = onClick)) {
@@ -356,6 +356,8 @@ private fun ReviewTab(vm: AppViewModel) {
 private fun ViewTab(vm: AppViewModel) {
     val sv = vm.sheetView
     Scrolling {
+        PaletteRow(if (vm.darkSheet) "Light Sheet" else "Dark Sheet", LucideIcons.Palette.glyph(), onClick = vm::toggleDarkSheet)
+        Band()
         // Sheet View: shared views of a workbook in the cloud; the phone app greys them signed out,
         // as GridCraft always is
         Text("Sheet View", color = GridColors.Disabled, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp))
@@ -377,8 +379,8 @@ private fun ViewTab(vm: AppViewModel) {
         CheckPaletteRow("Headings", sv?.headings == true) { vm.command("view.headings", json("on" to (sv?.headings != true))) }
         CheckPaletteRow("Sheet Right-to-Left", sv?.rightToLeft == true) { vm.command("view.rightToLeft", json("on" to (sv?.rightToLeft != true))) }
         Band()
-        PaletteRow("Zoom In", LucideIcons.ZoomIn.glyph(), onClick = { vm.zoom = (vm.zoom + 0.1f).coerceAtMost(4f) })
-        PaletteRow("Zoom Out", LucideIcons.ZoomOut.glyph(), onClick = { vm.zoom = (vm.zoom - 0.1f).coerceAtLeast(0.1f) })
+        PaletteRow("Zoom In", LucideIcons.ZoomIn.glyph(), onClick = { vm.zoom = stepZoom(vm.zoom, 10) })
+        PaletteRow("Zoom Out", LucideIcons.ZoomOut.glyph(), onClick = { vm.zoom = stepZoom(vm.zoom, -10) })
         Band()
         PaletteRow("Freeze Panes", LucideIcons.PanelsTopLeft.glyph(), onClick = { vm.pushPanel("freeze") }, chevron = true)
     }

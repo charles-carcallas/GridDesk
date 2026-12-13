@@ -35,7 +35,7 @@ val Throwable.userMessage: String
     get() = when (this) {
         is MobileException -> message?.takeIf { it.isNotBlank() } ?: "Something went wrong."
         // the system's wording names packages and URIs; say what it means instead
-        is SecurityException -> "GridCraft isn't allowed to open that file. Open it again from Open or the app it's in."
+        is SecurityException -> "GridDesk isn't allowed to open that file. Open it again from Open or the app it's in."
         is java.io.FileNotFoundException -> "That file couldn't be found. It may have been moved or deleted."
         else -> message?.takeIf { it.isNotBlank() && !it.contains("Exception") } ?: "Something went wrong."
     }

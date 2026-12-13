@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desk Suite folded sheet with a header row and three columns. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#1E8A4C" android:pathData="M0,0H108V108H0Z"/>
+    <path android:fillColor="#116739" android:pathData="M0,74L108,58V108H0Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M28,22H66L84,40V82Q84,86 80,86H28Q24,86 24,82V26Q24,22 28,22Z"/>
+    <path android:fillColor="#BEEAD1" android:pathData="M66,22V36Q66,40 70,40H84Z"/>
+    <path android:fillColor="#1E8A4C" android:pathData="M32,45H76V53H32Z M32,57H44V64H32Z M32,68H44V75H32Z"/>
+    <path android:fillColor="#73C79A" android:pathData="M48,57H60V64H48Z M64,57H76V64H64Z M48,68H60V75H48Z M64,68H76V75H64Z"/>
+</vector>

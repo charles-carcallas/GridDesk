@@ -28,14 +28,12 @@ class RecentFiles(private val file: File) {
 
     /** [entry] to the top of the list (keeping its star). */
     fun touch(entry: RecentFile) = synchronized(lock) {
-        val old = read()
-        val starred = old.firstOrNull { it.uri == entry.uri }?.starred ?: entry.starred
-        write(listOf(entry.copy(starred = starred)) + old.filter { it.uri != entry.uri })
+        write(applyTouch(read(), entry))
     }
 
-    fun star(uri: String, on: Boolean) = synchronized(lock) { write(read().map { if (it.uri == uri) it.copy(starred = on) else it }) }
+    fun star(uri: String, on: Boolean) = synchronized(lock) { write(applyStar(read(), uri, on)) }
 
-    fun remove(uri: String) = synchronized(lock) { write(read().filter { it.uri != uri }) }
+    fun remove(uri: String) = synchronized(lock) { write(applyRemove(read(), uri)) }
 
     private fun read(): List<RecentFile> {
         if (!file.isFile) return emptyList()
@@ -66,6 +64,23 @@ class RecentFiles(private val file: File) {
 
     companion object {
         const val MAX = 50
+
+        fun applyTouch(existing: List<RecentFile>, entry: RecentFile): List<RecentFile> {
+            val starred = existing.firstOrNull { it.uri == entry.uri }?.starred ?: entry.starred
+            return (listOf(entry.copy(starred = starred)) + applyRemove(existing, entry.uri)).take(MAX)
+        }
+
+        fun applyStar(existing: List<RecentFile>, uri: String, on: Boolean) =
+            existing.map { if (it.uri == uri) it.copy(starred = on) else it }
+
+        fun applyRemove(existing: List<RecentFile>, uri: String) = existing.filter { it.uri != uri }
+
+        fun filtered(existing: List<RecentFile>, favoritesOnly: Boolean, query: String): List<RecentFile> {
+            val term = query.trim()
+            return existing.filter {
+                (!favoritesOnly || it.starred) && (it.name.contains(term, true) || it.place.contains(term, true))
+            }
+        }
 
         /**
          * Where [uri] lives, as the landing page shows it: the device or provider, then its

@@ -23,6 +23,9 @@ object WorkbookFiles {
 
     const val XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+    // The engine writes XLSX. Imported formats must use Save As to preserve the original.
+    fun canSaveInPlace(name: String, writable: Boolean) = writable && name.endsWith(".xlsx", ignoreCase = true)
+
     /** The name a URI shows the user, else its last path segment. */
     fun displayName(context: Context, uri: Uri): String {
         runCatching {

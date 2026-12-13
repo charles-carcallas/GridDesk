@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.Color
 
 /**
  * The app's colours, light and dark (the system's theme picks). Greys and layout colours are
- * taken from the phone apps' shared design; the accent is GridCraft's own green (its app icon's)
+ * taken from the phone apps' shared design; the accent is Desk Suite Green
  * and a lighter tint of it for dark, not the reference app's brand colours.
  */
 object GridColors {
@@ -22,17 +22,25 @@ object GridColors {
 
     private fun pick(light: Long, dark: Long) = Color(if (this.dark) dark else light)
 
+    val HomeBg get() = pick(0xFFF3F5F9, 0xFF14171D)
+    val CardSurface get() = pick(0xFFFFFFFF, 0xFF1D212A)
+    val SurfaceElevated get() = pick(0xFFEEF2F8, 0xFF252B36)
+    val CardBorder get() = pick(0xFFD9E1EC, 0xFF323948)
+    val AccentSoft get() = pick(0xFFDFF3E8, 0xFF193F30)
+    val FavoriteGold = Color(0xFFF59E0B)
+    val MutedText get() = pick(0xFF5A6578, 0xFF9AA5B8)
+
     /** Tab and panel titles, their icons, the selection. */
-    val Accent get() = pick(0xFF1F9D55, 0xFF5BC98C)
+    val Accent get() = pick(0xFF1E8A4C, 0xFF5BC98C)
 
     /** Small coloured parts of icons (list bullets, the strip's more arrow). */
     val AccentLight get() = pick(0xFF2BB065, 0xFF5BC98C)
     val AccentDisabled get() = pick(0xFF94D2AF, 0xFF2F5A43)
-    /** The band behind a chosen tile (Line Style, Cell Styles): GridCraft's green at full strength in both themes. */
-    val ChosenBand get() = pick(0xFF1F9D55, 0xFF1F9D55)
+    /** The band behind a chosen tile (Line Style, Cell Styles): Desk Suite Green at full strength in both themes. */
+    val ChosenBand get() = pick(0xFF1E8A4C, 0xFF1E8A4C)
 
     /** The tab list: its rows, the current tab's row, and their labels. */
-    val PopupFill get() = pick(0xFF1F9D55, 0xFF212121)
+    val PopupFill get() = pick(0xFF1E8A4C, 0xFF212121)
     val PopupCurrent get() = pick(0xFFF3F3F3, 0xFF000000)
     val OnPopup = Color(0xFFFFFFFF)
     val OnPopupCurrent get() = pick(0xFF187A42, 0xFF5BC98C)
@@ -41,15 +49,15 @@ object GridColors {
     val TellMeEdge get() = pick(0xFF8A8A8A, 0xFF6E6E6E)
 
     /** The palette header's Tell Me, Undo and Redo. */
-    val HeaderIcon get() = pick(0xFF1F9D55, 0xFFCACACA)
+    val HeaderIcon get() = pick(0xFF1E8A4C, 0xFFCACACA)
 
     /**
      * The palette header's tab-switch arrows, collapse arrow and Back: the accent in light; in
      * dark white, light grey and grey, as the phone app draws them.
      */
-    val SwitchIcon get() = pick(0xFF1F9D55, 0xFFFFFFFF)
+    val SwitchIcon get() = pick(0xFF1E8A4C, 0xFFFFFFFF)
     val CollapseIcon get() = pick(0xFF187A42, 0xFFE8E8E8)
-    val BackIcon get() = pick(0xFF1F9D55, 0xFF6E6E6E)
+    val BackIcon get() = pick(0xFF1E8A4C, 0xFF6E6E6E)
     val HeaderIconDisabled get() = pick(0xFF94D2AF, 0xFF575757)
 
     /** Bottom sheets (the header's overflow). */
@@ -101,29 +109,13 @@ object GridColors {
     val OnMenu = Color(0xFF505050)
     val MenuChosen = Color(0xFFD2D2D2)
 
-    /**
-     * The grid: cells, gridlines, the headers and their lines, a header in the selection. The
-     * sheet stays light in the dark theme, as the phone app keeps it; only its headers go dark.
-     */
+    /** Menu samples and the shape text editor. Grid colours live in SheetPalette. */
     val Cells = Color(0xFFFFFFFF)
-    val GridLine get() = pick(0xFFE1E1E1, 0xFFDADCDD)
-    val HeaderFill get() = pick(0xFFF3F3F3, 0xFF000000)
-    val HeaderLine get() = pick(0xFFD4D4D4, 0xFF212121)
     val OnHeader get() = pick(0xFF616161, 0xFF8E8E8E)
-    val HeaderSelected get() = pick(0xFFD3EBDD, 0xFF212121)
-    val OnHeaderSelected get() = pick(0xFF187A42, 0xFF8E8E8E)
-
-    /** Text typed into a cell, and the selection's edge, handles and marks, on the light sheet. */
-    val OnCells = Color(0xFF242424)
-    val SheetAccent = Color(0xFF1F9D55)
+    val SheetAccent = Color(0xFF1E8A4C)
     /** Number samples shown red (negative numbers in red), and the lines drawn on Line Style's white tiles. */
     val SampleRed = Color(0xFFE5483D)
     val LineInk = Color(0xFF3C3C3C)
-
-    /** The outline band beside the headers, its level and −/+ buttons, and their digits and lines. */
-    val OutlineBand get() = pick(0xFFFFFFFF, 0xFFF1F1F1)
-    val OutlineButton = Color(0xFFD2D2D2)
-    val OutlineInk get() = pick(0xFF616161, 0xFF333333)
 
     /** Sheet tabs: the aggregate bar's band; the sheets bar, its toggle's cell, the current tab and its label. */
     val TabBar get() = pick(0xFFF3F3F3, 0xFF1F1F1F)
@@ -143,7 +135,7 @@ object GridColors {
     val Card get() = pick(0xFFF0F0F0, 0xFF404040)
     val CardSearch get() = pick(0xFFF5F5F5, 0xFF303030)
     val Segment get() = pick(0xFFE6E6E6, 0xFF3D3D3D)
-    val SegmentOn = Color(0xFF1F9D55)
+    val SegmentOn = Color(0xFF1E8A4C)
     /** The Shapes gallery's drawings: a shape's fill and outline (lines in the fill colour). */
     val ShapeTileFill get() = pick(0xFF2E5F80, 0xFF2E5F80)
     val ShapeTileLine get() = pick(0xFF0F2A3D, 0xFF0F2A3D)
@@ -174,7 +166,6 @@ object GridColors {
     /** Over the pages behind a bottom sheet. */
     val Scrim = Color(0x52000000)
 
-    val Selection = Color(0x261F9D55)
     val SwitcherDivider get() = pick(0xFFCDCDCD, 0xFF303030)
     val Caret get() = pick(0xFF000000, 0xFFFFFFFF)
     val FontColorDefault = Color(0xFFFF0000)

@@ -16,7 +16,7 @@ import io.github.artcraftandroid.gridcraft.ui.editor.EditorScreen
  * over the whole width; going back slides the other way.
  */
 @Composable
-fun AppRoot(vm: AppViewModel, onOpen: () -> Unit) {
+fun AppRoot(vm: AppViewModel, onOpen: () -> Unit, onAddFolder: () -> Unit) {
     val context = LocalContext.current
     LaunchedEffect(vm.message) {
         vm.message?.let {
@@ -34,7 +34,7 @@ fun AppRoot(vm: AppViewModel, onOpen: () -> Unit) {
         label = "screens",
     ) { screen ->
         when (screen) {
-            Screen.Start -> StartScreen(vm, onOpen)
+            Screen.Start -> StartScreen(vm, onOpen, onAddFolder)
             Screen.Editor -> EditorScreen(vm)
             Screen.Settings -> SettingsScreen(vm, runCatching { io.github.artcraftandroid.gridcraft.core.engineVersion() }.getOrDefault(""))
         }

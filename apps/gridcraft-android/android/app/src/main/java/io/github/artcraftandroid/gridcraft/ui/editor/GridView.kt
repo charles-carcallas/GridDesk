@@ -29,6 +29,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -109,6 +113,7 @@ private fun lineAt(lines: List<Line>, pos: Double): Line? {
  */
 @Composable
 fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
+    val palette = if (vm.darkSheet) SheetPalette.Dark else SheetPalette.Light
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val touchSlop = LocalViewConfiguration.current.touchSlop
@@ -135,21 +140,37 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
     val fw = (vm.frozenW * unit).toFloat()
     val fh = (vm.frozenH * unit).toFloat()
 
-    fun mainW() = ((size.width - rowHeaderW - fw) / unit).toDouble()
-    fun mainH() = ((size.height - colHeaderH - fh) / unit).toDouble()
+    val bounds = vm.bounds
+    val horizontal = GridAxis(vm.frozenW, bounds.width, bounds.usedWidth,
+        ((size.width - rowHeaderW - fw) / unit).toDouble().coerceAtLeast(0.0))
+    val vertical = GridAxis(vm.frozenH, bounds.height, bounds.usedHeight,
+        ((size.height - colHeaderH - fh) / unit).toDouble().coerceAtLeast(0.0))
+    val sheetKey = vm.info?.documentId to vm.info?.activeSheet
+    val rightTrack = remember(sheetKey, vertical, size, density) {
+        GridTrack(true, colHeaderH + fh, size.width, size.height, vertical, density)
+    }
+    val bottomTrack = remember(sheetKey, horizontal, size, density) {
+        GridTrack(false, rowHeaderW + fw, size.height, size.width, horizontal, density)
+    }
+    var dragging by remember(sheetKey) { mutableStateOf<GridTrack?>(null) }
+    var touchSerial by remember { mutableStateOf(0) }
 
-    // the active cell scrolls into view when Enter moves it off the screen
+    // Only a new navigation request may reveal a cell. Layout changes and ordinary taps
+    // must not replay a previous Go To or pull the sheet back to an old selection.
+    val initialReveal = remember { vm.revealTick }
     LaunchedEffect(vm.revealTick) {
-        if (vm.revealTick == 0) return@LaunchedEffect
+        if (vm.revealTick == initialReveal) return@LaunchedEffect
+        fling?.cancel()
+        val serial = touchSerial
         val sel = vm.selection ?: return@LaunchedEffect
-        val (left, top) = vm.cellTopLeft(sel.activeRow, sel.activeCol) ?: return@LaunchedEffect
-        val (right, bottom) = vm.cellTopLeft(sel.activeRow + 1u, sel.activeCol + 1u) ?: return@LaunchedEffect
-        if (sel.activeCol >= fc) {
-            if (left < vm.scrollX) vm.scrollX = left else if (right > vm.scrollX + mainW()) vm.scrollX = right - mainW()
-        }
-        if (sel.activeRow >= fr) {
-            if (top < vm.scrollY) vm.scrollY = top else if (bottom > vm.scrollY + mainH()) vm.scrollY = bottom - mainH()
-        }
+        val range = sel.ranges.lastOrNull()?.takeIf { vm.revealCornerTick == vm.revealTick }
+        val row = if (range == null) sel.activeRow else if (sel.activeRow == range.firstRow) range.lastRow else range.firstRow
+        val col = if (range == null) sel.activeCol else if (sel.activeCol == range.firstCol) range.lastCol else range.firstCol
+        val (left, top) = vm.cellTopLeft(row, col) ?: return@LaunchedEffect
+        val (endX, endY) = vm.cellTopLeft(col = col + 1u, row = row + 1u) ?: return@LaunchedEffect
+        if (serial != touchSerial || dragging != null || vm.selection != sel) return@LaunchedEffect
+        if (col >= fc) vm.scrollX = horizontal.reveal(vm.scrollX, left, endX)
+        if (row >= fr) vm.scrollY = vertical.reveal(vm.scrollY, top, endY)
     }
 
     // the icons on the sheet, drawn with the app's own icon set
@@ -161,18 +182,22 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 
     // a new object: scroll so all of it shows (its top left first when it is bigger than the view)
+    val initialObjectReveal = remember { vm.objectRevealTick }
     LaunchedEffect(vm.objectRevealTick) {
-        if (vm.objectRevealTick == 0) return@LaunchedEffect
+        if (vm.objectRevealTick == initialObjectReveal) return@LaunchedEffect
         val o = vm.selectedObject ?: return@LaunchedEffect
-        if (o.x + o.width > vm.scrollX + mainW()) vm.scrollX = minOf(o.x, o.x + o.width - mainW()).coerceAtLeast(vm.frozenW)
-        if (o.x < vm.scrollX) vm.scrollX = o.x.coerceAtLeast(vm.frozenW)
-        if (o.y + o.height > vm.scrollY + mainH()) vm.scrollY = minOf(o.y, o.y + o.height - mainH()).coerceAtLeast(vm.frozenH)
-        if (o.y < vm.scrollY) vm.scrollY = o.y.coerceAtLeast(vm.frozenH)
+        vm.scrollX = horizontal.reveal(vm.scrollX, o.x, o.x + o.width)
+        vm.scrollY = vertical.reveal(vm.scrollY, o.y, o.y + o.height)
     }
 
-    // tell the model what is on screen, so it fetches the cells there
-    LaunchedEffect(vm.scrollX, vm.scrollY, vm.zoom, size, vm.info?.revision, vm.info?.activeSheet, vm.frozenW, vm.frozenH) {
-        if (size.width > 0f && size.height > 0f) vm.showWindow(GridWindow(vm.scrollX, vm.scrollY, mainW(), mainH()))
+    // Scroll changes invalidate drawing, without recomposing the entire grid every frame.
+    LaunchedEffect(sheetKey, horizontal, vertical, vm.info?.revision) {
+        fling?.cancel()
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        vm.scrollX = horizontal.clamp(vm.scrollX)
+        vm.scrollY = vertical.clamp(vm.scrollY)
+        snapshotFlow { GridWindow(vm.scrollX, vm.scrollY, horizontal.visible, vertical.visible) }
+            .collect { vm.showWindow(it) }
     }
 
     // sheet positions to the screen: in the scrolling part, and in the frozen rows or columns
@@ -213,8 +238,8 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 
     fun scrollBy(dx: Float, dy: Float) {
-        vm.scrollX = (vm.scrollX - dx / unit).coerceAtLeast(vm.frozenW)
-        vm.scrollY = (vm.scrollY - dy / unit).coerceAtLeast(vm.frozenH)
+        vm.scrollX = horizontal.clamp(vm.scrollX - dx / unit)
+        vm.scrollY = vertical.clamp(vm.scrollY - dy / unit)
     }
 
     /** Where a row's or column's edge is on screen: [end] its far edge. */
@@ -250,11 +275,24 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
     LaunchedEffect(vm.editing, vm.findOpen, vm.dialog) {
         if (!vm.editing && !vm.findOpen && vm.dialog == null) runCatching { focus.requestFocus() }
     }
+    val mainPane = vm.viewport
+    val mainPaneIndex = remember(mainPane) { mainPane?.let(::PaneIndex) }
+    val topPane = vm.frozenTop
+    val topPaneIndex = remember(topPane) { topPane?.let(::PaneIndex) }
+    val leftPane = vm.frozenLeft
+    val leftPaneIndex = remember(leftPane) { leftPane?.let(::PaneIndex) }
+    val cornerPane = vm.frozenCorner
+    val cornerPaneIndex = remember(cornerPane) { cornerPane?.let(::PaneIndex) }
     Box(modifier) {
     Canvas(
         Modifier.fillMaxSize()
             .focusRequester(focus)
-            .onKeyEvent { e -> e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && vm.gridKey(e) }
+            .onKeyEvent { e ->
+                if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                    fling?.cancel()
+                    vm.gridKey(e)
+                } else false
+            }
             .focusable()
             .onSizeChanged { size = Size(it.width.toFloat(), it.height.toFloat()) }
             .pointerInput(vm.viewport, vm.frozenCorner, vm.frozenTop, vm.frozenLeft, vm.selection, unit, fw, fh) {
@@ -277,7 +315,7 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                             val c = colAt(p.x - edgeReach)?.takeIf { abs((colEdge(it.index, true) ?: -1e9f) - p.x) < edgeReach }
                             if (c != null) {
                                 val all = whole != null && whole.firstRow == 0u && whole.lastRow + 1u >= (sv?.maxRows ?: 1u) && c.index in whole.firstCol..whole.lastCol
-                                val (a, b) = if (all) whole!!.firstCol to whole.lastCol else c.index to c.index
+                                val (a, b) = if (all) whole.firstCol to whole.lastCol else c.index to c.index
                                 vm.autofitColumns(a, b)
                                 return@detectTapGestures
                             }
@@ -286,7 +324,7 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                             val r = rowAt(p.y - edgeReach)?.takeIf { abs((rowEdge(it.index, true) ?: -1e9f) - p.y) < edgeReach }
                             if (r != null) {
                                 val all = whole != null && whole.firstCol == 0u && whole.lastCol + 1u >= (sv?.maxCols ?: 1u) && r.index in whole.firstRow..whole.lastRow
-                                val (a, b) = if (all) whole!!.firstRow to whole.lastRow else r.index to r.index
+                                val (a, b) = if (all) whole.firstRow to whole.lastRow else r.index to r.index
                                 vm.command("home.autofitRowHeight", json("rows" to "${a.toLong() + 1}:${b.toLong() + 1}"))
                                 return@detectTapGestures
                             }
@@ -352,14 +390,19 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                                     return@detectTapGestures
                                 }
                                 // a checkbox cell: a tap ticks or unticks it, and selects it
-                                val tapped = (if (r.index < fr) vm.frozenTop else vm.viewport)?.cells?.firstOrNull { it.row == r.index && it.col == c.index }
-                                if (tapped?.checkbox != null) {
+                                val pane = when {
+                                    r.index < fr && c.index < fc -> vm.frozenCorner
+                                    r.index < fr -> vm.frozenTop
+                                    c.index < fc -> vm.frozenLeft
+                                    else -> vm.viewport
+                                }
+                                val cell = pane?.cells?.firstOrNull { it.row == r.index && it.col == c.index }
+                                if (cell?.checkbox != null) {
                                     vm.tapCell(r.index, c.index)
                                     vm.command("cell.toggleCheckbox", json("cell" to columnLetters(c.index.toInt()) + (r.index.toLong() + 1)))
                                     return@detectTapGestures
                                 }
                                 // a filter's drop-down button opens the filter sheet
-                                val cell = (if (r.index < fr) vm.frozenTop else vm.viewport)?.cells?.firstOrNull { it.row == r.index && it.col == c.index }
                                 val right = colEdge(c.index, true)
                                 if (cell?.filterButton == true && right != null && p.x > right - 22f * density) {
                                     vm.openFilter(r.index, c.index)
@@ -379,296 +422,334 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                     },
                 )
             }
-            .pointerInput(unit, rowHeaderW, colHeaderH, fw, fh) {
+            .gridGestures(sheetKey, size) {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                touchSerial++
+                fling?.cancel()
+                if (!vm.editing && !vm.findOpen && vm.dialog == null) focus.requestFocus()
+                val point = down.position
+                val nearHandle = handles()?.let { (a, b) ->
+                    minOf((a - point).getDistance(), (b - point).getDistance()) < 18f * density
+                } == true
+                val track = when {
+                    nearHandle || vm.fillMode || vm.drawTool.isNotEmpty() -> null
+                    rightTrack.hit(point, vm.scrollY) != null -> rightTrack
+                    bottomTrack.hit(point, vm.scrollX) != null -> bottomTrack
+                    else -> null
+                }
+                if (track != null) {
+                    val grab = track.thumb(if (track.vertical) vm.scrollY else vm.scrollX) ?: return@gridGestures
+                    down.consume()
+                    vm.cellMenu = false
+                    dragging = track
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed || event.changes.count { it.pressed } > 1) break
+                            val to = grab.drag(track.along(change.position) - track.along(point))
+                            if (track.vertical) vm.scrollY = to else vm.scrollX = to
+                        }
+                    } finally {
+                        dragging = null
+                    }
+                    return@gridGestures
+                }
+                // The initial pass above reserves the thumb before tap detection. Skip the
+                // same down event on the main pass for normal grid gestures.
+                awaitPointerEvent(PointerEventPass.Main)
                 val decay = splineBasedDecay<Float>(this)
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    fling?.cancel()
-                    val tracker = VelocityTracker()
-                    tracker.addPosition(down.uptimeMillis, down.position)
-                    // typing a formula: the handle on the reference tapped into it stretches it to a block
-                    val stretch = vm.pointedBlock?.takeIf { vm.pointedStretchable }?.let { b ->
-                        val x = colEdge(b.lastCol, true)
-                        val y = rowEdge(b.lastRow, true)
-                        if (x != null && y != null && hypot(down.position.x - x, down.position.y - y) < HANDLE_REACH_DP * density) b else null
-                    }
-                    if (stretch != null) {
-                        down.consume()
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val ch = event.changes.firstOrNull { it.pressed } ?: break
-                            val r = rowAt(ch.position.y)
-                            val c = colAt(ch.position.x)
-                            if (r != null && c != null) vm.stretchPointed(r.index, c.index)
-                            ch.consume()
-                        }
-                        return@awaitEachGesture
-                    }
-                    // Fill: a drag on an arrow fills the selection's series right or down
-                    val fillFrom = vm.selection?.ranges?.lastOrNull()?.takeIf { vm.fillMode }
-                    val fillDown = fillHandles()?.takeIf { fillFrom != null }?.let { (rightPt, downPt) ->
-                        val near = HANDLE_REACH_DP * density
-                        when {
-                            hypot(down.position.x - rightPt.x, down.position.y - rightPt.y) < near -> false
-                            hypot(down.position.x - downPt.x, down.position.y - downPt.y) < near -> true
-                            else -> null
-                        }
-                    }
-                    if (fillFrom != null && fillDown != null) {
-                        down.consume()
-                        var target: CellRange = fillFrom
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val ch = event.changes.firstOrNull { it.pressed } ?: break
-                            if (fillDown) {
-                                rowAt(ch.position.y)?.let { r -> target = fillFrom.copy(lastRow = maxOf(fillFrom.lastRow, r.index)) }
-                            } else {
-                                colAt(ch.position.x)?.let { c -> target = fillFrom.copy(lastCol = maxOf(fillFrom.lastCol, c.index)) }
-                            }
-                            vm.fillPreview = target
-                            ch.consume()
-                        }
-                        vm.fillPreview = null
-                        if (target != fillFrom) vm.autoFill(fillFrom, target)
-                        return@awaitEachGesture
-                    }
-                    // a touch on a selection handle drags that corner
-                    val hs = handles()
-                    val reach = HANDLE_REACH_DP * density
-                    val handle = when {
-                        hs == null -> 0
-                        hypot(down.position.x - hs.second.x, down.position.y - hs.second.y) < reach -> 2
-                        hypot(down.position.x - hs.first.x, down.position.y - hs.first.y) < reach -> 1
-                        else -> 0
-                    }
-                    // a touch on a header's edge resizes that column or row
-                    val edgeReach = 10f * density
-                    val resizeCol = if (down.position.y <= colHeaderH && down.position.y > colBand && down.position.x > rowHeaderW) {
-                        val c = colAt(down.position.x - edgeReach)
-                        c?.takeIf { abs((colEdge(it.index, true) ?: -1e9f) - down.position.x) < edgeReach }
-                    } else null
-                    val resizeRow = if (down.position.x <= rowHeaderW && down.position.x > rowBand && down.position.y > colHeaderH) {
-                        val r = rowAt(down.position.y - edgeReach)
-                        r?.takeIf { abs((rowEdge(it.index, true) ?: -1e9f) - down.position.y) < edgeReach }
-                    } else null
-                    var resized = 0f
-                    // a drag along the column (or row) headers selects the columns (rows) it crosses
-                    val headerCol = if (resizeCol == null && down.position.y <= colHeaderH && down.position.y > colBand && down.position.x > rowHeaderW) colAt(down.position.x) else null
-                    val headerRow = if (resizeRow == null && down.position.x <= rowHeaderW && down.position.x > rowBand && down.position.y > colHeaderH) rowAt(down.position.y) else null
-                    // drawing: the pen leaves ink, the eraser takes it away
-                    if (vm.drawTool.isNotEmpty() && down.position.x > rowHeaderW + fw && down.position.y > colHeaderH + fh) {
-                        fun sheetAt(p: Offset) = Offset((vm.scrollX + (p.x - rowHeaderW - fw) / unit).toFloat(), (vm.scrollY + (p.y - colHeaderH - fh) / unit).toFloat())
-                        if (vm.drawTool == "eraser") {
-                            val s0 = sheetAt(down.position)
-                            vm.eraseAt(s0.x.toDouble(), s0.y.toDouble())
-                        } else {
-                            vm.stroke = listOf(sheetAt(down.position))
-                        }
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val ch = event.changes.firstOrNull { it.pressed } ?: break
-                            val s1 = sheetAt(ch.position)
-                            if (vm.drawTool == "eraser") vm.eraseAt(s1.x.toDouble(), s1.y.toDouble()) else vm.stroke = vm.stroke + s1
-                            ch.consume()
-                        }
-                        if (vm.drawTool != "eraser") vm.finishStroke()
-                        return@awaitEachGesture
-                    }
-                    // the selected object: a touch inside it (or on its move handle below) moves it,
-                    // on one of its eight handles resizes it from that side, on its rotate handle
-                    // above turns it, as the phone app's handles do
-                    val obj = vm.selectedObject
-                    val objLeft = obj?.let { screenX(it.x) } ?: 0f
-                    val objTop = obj?.let { screenY(it.y) } ?: 0f
-                    val objW = obj?.let { (it.width * unit).toFloat() } ?: 0f
-                    val objH = obj?.let { (it.height * unit).toFloat() } ?: 0f
-                    // a line has only its two ends (no rotate or move handle)
-                    val ends = obj?.takeIf { it.isLine }?.lineEnds
-                    val turnable = obj != null && obj.kind != "chart" && ends == null && vm.editingShapeText == null && !vm.cropping
-                    val centre = Offset(objLeft + objW / 2, objTop + objH / 2)
-                    // a turned object's handles turn with it: touches are taken back into its frame
-                    val turnRad = Math.toRadians((obj?.rotation ?: 0f).toDouble())
-                    val (tc, ts) = kotlin.math.cos(turnRad).toFloat() to kotlin.math.sin(turnRad).toFloat()
-                    fun unturn(v: Offset) = Offset(v.x * tc + v.y * ts, -v.x * ts + v.y * tc)
-                    val at = centre + unturn(down.position - centre)
-                    val onRotate = turnable && hypot(at.x - centre.x, at.y - (objTop - ROTATE_HANDLE_DP * density)) < reach
-                    val onMoveHandle = turnable && hypot(at.x - centre.x, at.y - (objTop + objH + MOVE_HANDLE_DP * density)) < reach
-                    val grip = if (obj == null || onRotate || onMoveHandle) null else {
-                        (ends ?: listOf(0f, 0.5f, 1f).flatMap { fx -> listOf(0f, 0.5f, 1f).map { fy -> fx to fy } }.filter { it != 0.5f to 0.5f })
-                            .minByOrNull { (fx, fy) -> hypot(at.x - (objLeft + objW * fx), at.y - (objTop + objH * fy)) }
-                            ?.takeIf { (fx, fy) -> hypot(at.x - (objLeft + objW * fx), at.y - (objTop + objH * fy)) < reach }
-                    }
-                    val onCorner = grip != null
-                    val inside = obj != null && (onMoveHandle || (at.x in objLeft..(objLeft + objW) && at.y in objTop..(objTop + objH)))
-                    val startAngle = Math.toDegrees(kotlin.math.atan2((down.position.y - centre.y).toDouble(), (down.position.x - centre.x).toDouble())).toFloat()
-                    var objMove = Offset.Zero
-                    val fixed = vm.selection?.ranges?.lastOrNull()
-                    var lastCell: Pair<UInt, UInt>? = null
-                    var moved = false
-                    var zoomed = false
-                    var travel = 0f
+                val tracker = VelocityTracker()
+                tracker.addPosition(down.uptimeMillis, down.position)
+                // typing a formula: the handle on the reference tapped into it stretches it to a block
+                val stretch = vm.pointedBlock?.takeIf { vm.pointedStretchable }?.let { b ->
+                    val x = colEdge(b.lastCol, true)
+                    val y = rowEdge(b.lastRow, true)
+                    if (x != null && y != null && hypot(down.position.x - x, down.position.y - y) < HANDLE_REACH_DP * density) b else null
+                }
+                if (stretch != null) {
+                    down.consume()
                     while (true) {
                         val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.isEmpty()) break
-                        if (pressed.size >= 2) {
-                            zoomed = true
-                            val z = event.calculateZoom()
-                            val pan = event.calculatePan()
-                            val c = event.calculateCentroid()
-                            if (z != 1f || pan != Offset.Zero) {
-                                // zoom about the fingers' centre: the cell under it stays there
-                                val u0 = UNIT_DP * density * vm.zoom
-                                val beforeX = vm.scrollX + (c.x - rowHeaderW) / u0 - vm.frozenW
-                                val beforeY = vm.scrollY + (c.y - colHeaderH) / u0 - vm.frozenH
-                                vm.zoom = (vm.zoom * z).coerceIn(0.1f, 4f)
-                                val u = UNIT_DP * density * vm.zoom
-                                vm.scrollX = (beforeX - (c.x - rowHeaderW) / u + vm.frozenW - pan.x / u).coerceAtLeast(vm.frozenW)
-                                vm.scrollY = (beforeY - (c.y - colHeaderH) / u + vm.frozenH - pan.y / u).coerceAtLeast(vm.frozenH)
-                            }
-                            event.changes.forEach { it.consume() }
-                            continue
+                        val ch = event.changes.firstOrNull { it.pressed } ?: break
+                        val r = rowAt(ch.position.y)
+                        val c = colAt(ch.position.x)
+                        if (r != null && c != null) vm.stretchPointed(r.index, c.index)
+                        ch.consume()
+                    }
+                    return@gridGestures
+                }
+                // Fill: a drag on an arrow fills the selection's series right or down
+                val fillFrom = vm.selection?.ranges?.lastOrNull()?.takeIf { vm.fillMode }
+                val fillDown = fillHandles()?.takeIf { fillFrom != null }?.let { (rightPt, downPt) ->
+                    val near = HANDLE_REACH_DP * density
+                    when {
+                        hypot(down.position.x - rightPt.x, down.position.y - rightPt.y) < near -> false
+                        hypot(down.position.x - downPt.x, down.position.y - downPt.y) < near -> true
+                        else -> null
+                    }
+                }
+                if (fillFrom != null && fillDown != null) {
+                    down.consume()
+                    var target: CellRange = fillFrom
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val ch = event.changes.firstOrNull { it.pressed } ?: break
+                        if (fillDown) {
+                            rowAt(ch.position.y)?.let { r -> target = fillFrom.copy(lastRow = maxOf(fillFrom.lastRow, r.index)) }
+                        } else {
+                            colAt(ch.position.x)?.let { c -> target = fillFrom.copy(lastCol = maxOf(fillFrom.lastCol, c.index)) }
                         }
-                        val ch = pressed.first()
-                        val d = ch.positionChange()
-                        travel += d.getDistance()
-                        tracker.addPosition(ch.uptimeMillis, ch.position)
-                        if (!moved && travel > touchSlop) moved = true
-                        if (moved && !zoomed && onRotate) {
-                            val a = Math.toDegrees(kotlin.math.atan2((ch.position.y - centre.y).toDouble(), (ch.position.x - centre.x).toDouble())).toFloat()
-                            vm.objectTurn = a - startAngle
-                            ch.consume()
-                            continue
+                        vm.fillPreview = target
+                        ch.consume()
+                    }
+                    vm.fillPreview = null
+                    if (target != fillFrom) vm.autoFill(fillFrom, target)
+                    return@gridGestures
+                }
+                // a touch on a selection handle drags that corner
+                val hs = handles()
+                val reach = HANDLE_REACH_DP * density
+                val handle = when {
+                    hs == null -> 0
+                    hypot(down.position.x - hs.second.x, down.position.y - hs.second.y) < reach -> 2
+                    hypot(down.position.x - hs.first.x, down.position.y - hs.first.y) < reach -> 1
+                    else -> 0
+                }
+                // a touch on a header's edge resizes that column or row
+                val edgeReach = 10f * density
+                val resizeCol = if (down.position.y <= colHeaderH && down.position.y > colBand && down.position.x > rowHeaderW) {
+                    val c = colAt(down.position.x - edgeReach)
+                    c?.takeIf { abs((colEdge(it.index, true) ?: -1e9f) - down.position.x) < edgeReach }
+                } else null
+                val resizeRow = if (down.position.x <= rowHeaderW && down.position.x > rowBand && down.position.y > colHeaderH) {
+                    val r = rowAt(down.position.y - edgeReach)
+                    r?.takeIf { abs((rowEdge(it.index, true) ?: -1e9f) - down.position.y) < edgeReach }
+                } else null
+                var resized = 0f
+                // a drag along the column (or row) headers selects the columns (rows) it crosses
+                val headerCol = if (resizeCol == null && down.position.y <= colHeaderH && down.position.y > colBand && down.position.x > rowHeaderW) colAt(down.position.x) else null
+                val headerRow = if (resizeRow == null && down.position.x <= rowHeaderW && down.position.x > rowBand && down.position.y > colHeaderH) rowAt(down.position.y) else null
+                // drawing: the pen leaves ink, the eraser takes it away
+                if (vm.drawTool.isNotEmpty() && down.position.x > rowHeaderW + fw && down.position.y > colHeaderH + fh) {
+                    fun sheetAt(p: Offset) = Offset((vm.scrollX + (p.x - rowHeaderW - fw) / unit).toFloat(), (vm.scrollY + (p.y - colHeaderH - fh) / unit).toFloat())
+                    if (vm.drawTool == "eraser") {
+                        val s0 = sheetAt(down.position)
+                        vm.eraseAt(s0.x.toDouble(), s0.y.toDouble())
+                    } else {
+                        vm.stroke = listOf(sheetAt(down.position))
+                    }
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val ch = event.changes.firstOrNull { it.pressed } ?: break
+                        val s1 = sheetAt(ch.position)
+                        if (vm.drawTool == "eraser") vm.eraseAt(s1.x.toDouble(), s1.y.toDouble()) else vm.stroke = vm.stroke + s1
+                        ch.consume()
+                    }
+                    if (vm.drawTool != "eraser") vm.finishStroke()
+                    return@gridGestures
+                }
+                // the selected object: a touch inside it (or on its move handle below) moves it,
+                // on one of its eight handles resizes it from that side, on its rotate handle
+                // above turns it, as the phone app's handles do
+                val obj = vm.selectedObject
+                val objLeft = obj?.let { screenX(it.x) } ?: 0f
+                val objTop = obj?.let { screenY(it.y) } ?: 0f
+                val objW = obj?.let { (it.width * unit).toFloat() } ?: 0f
+                val objH = obj?.let { (it.height * unit).toFloat() } ?: 0f
+                // a line has only its two ends (no rotate or move handle)
+                val ends = obj?.takeIf { it.isLine }?.lineEnds
+                val turnable = obj != null && obj.kind != "chart" && ends == null && vm.editingShapeText == null && !vm.cropping
+                val centre = Offset(objLeft + objW / 2, objTop + objH / 2)
+                // a turned object's handles turn with it: touches are taken back into its frame
+                val turnRad = Math.toRadians((obj?.rotation ?: 0f).toDouble())
+                val (tc, ts) = kotlin.math.cos(turnRad).toFloat() to kotlin.math.sin(turnRad).toFloat()
+                fun unturn(v: Offset) = Offset(v.x * tc + v.y * ts, -v.x * ts + v.y * tc)
+                val at = centre + unturn(down.position - centre)
+                val onRotate = turnable && hypot(at.x - centre.x, at.y - (objTop - ROTATE_HANDLE_DP * density)) < reach
+                val onMoveHandle = turnable && hypot(at.x - centre.x, at.y - (objTop + objH + MOVE_HANDLE_DP * density)) < reach
+                val grip = if (obj == null || onRotate || onMoveHandle) null else {
+                    (ends ?: listOf(0f, 0.5f, 1f).flatMap { fx -> listOf(0f, 0.5f, 1f).map { fy -> fx to fy } }.filter { it != 0.5f to 0.5f })
+                        .minByOrNull { (fx, fy) -> hypot(at.x - (objLeft + objW * fx), at.y - (objTop + objH * fy)) }
+                        ?.takeIf { (fx, fy) -> hypot(at.x - (objLeft + objW * fx), at.y - (objTop + objH * fy)) < reach }
+                }
+                val onCorner = grip != null
+                val inside = obj != null && (onMoveHandle || (at.x in objLeft..(objLeft + objW) && at.y in objTop..(objTop + objH)))
+                val startAngle = Math.toDegrees(kotlin.math.atan2((down.position.y - centre.y).toDouble(), (down.position.x - centre.x).toDouble())).toFloat()
+                var objMove = Offset.Zero
+                val fixed = vm.selection?.ranges?.lastOrNull()
+                var lastCell: Pair<UInt, UInt>? = null
+                var moved = false
+                var zoomed = false
+                var travel = 0f
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.isEmpty()) break
+                    if (pressed.size >= 2) {
+                        zoomed = true
+                        val z = event.calculateZoom()
+                        val pan = event.calculatePan()
+                        val c = event.calculateCentroid()
+                        if (z != 1f || pan != Offset.Zero) {
+                            // zoom about the fingers' centre: the cell under it stays there
+                            val u0 = UNIT_DP * density * vm.zoom
+                            val oldCenter = event.calculateCentroid(useCurrent = false)
+                            vm.zoom = (vm.zoom * z).coerceIn(0.1f, 4f)
+                            val u = UNIT_DP * density * vm.zoom
+                            vm.scrollX = pinchPosition(vm.scrollX, vm.frozenW, oldCenter.x - rowHeaderW, c.x - rowHeaderW, u0, u)
+                            vm.scrollY = pinchPosition(vm.scrollY, vm.frozenH, oldCenter.y - colHeaderH, c.y - colHeaderH, u0, u)
                         }
-                        if (moved && !zoomed && obj != null && grip != null && vm.cropping && obj.kind == "image") {
-                            // crop mode: the mark dragged cuts the picture from its side; what stays
-                            // keeps its size and place
-                            objMove += unturn(d)
-                            val c = obj.crop.takeIf { it.size == 4 && it[2] > 0f && it[3] > 0f } ?: listOf(0f, 0f, 1f, 1f)
-                            val (wholeW, wholeH) = objW / c[2] to objH / c[3]
-                            val (fx, fy) = grip
-                            var (l, t, cw, chh) = c
-                            when (fx) {
-                                0f -> { val nl = (c[0] + objMove.x / wholeW).coerceIn(0f, c[0] + c[2] - 0.02f); cw = c[2] - (nl - c[0]); l = nl }
-                                1f -> cw = (c[2] + objMove.x / wholeW).coerceIn(0.02f, 1f - c[0])
-                            }
-                            when (fy) {
-                                0f -> { val nt = (c[1] + objMove.y / wholeH).coerceIn(0f, c[1] + c[3] - 0.02f); chh = c[3] - (nt - c[1]); t = nt }
-                                1f -> chh = (c[3] + objMove.y / wholeH).coerceIn(0.02f, 1f - c[1])
-                            }
-                            vm.cropPreview = listOf(l, t, cw, chh)
-                            vm.objectDrag = Offset((l - c[0]) * wholeW, (t - c[1]) * wholeH) to Offset((cw - c[2]) * wholeW, (chh - c[3]) * wholeH)
-                            ch.consume()
-                            continue
+                        event.changes.forEach { it.consume() }
+                        continue
+                    }
+                    val ch = pressed.first()
+                    val d = ch.positionChange()
+                    travel += d.getDistance()
+                    tracker.addPosition(ch.uptimeMillis, ch.position)
+                    if (!moved && travel > touchSlop) moved = true
+                    if (moved && !zoomed && onRotate) {
+                        val a = Math.toDegrees(kotlin.math.atan2((ch.position.y - centre.y).toDouble(), (ch.position.x - centre.x).toDouble())).toFloat()
+                        vm.objectTurn = a - startAngle
+                        ch.consume()
+                        continue
+                    }
+                    if (moved && !zoomed && obj != null && grip != null && vm.cropping && obj.kind == "image") {
+                        // crop mode: the mark dragged cuts the picture from its side; what stays
+                        // keeps its size and place
+                        objMove += unturn(d)
+                        val c = obj.crop.takeIf { it.size == 4 && it[2] > 0f && it[3] > 0f } ?: listOf(0f, 0f, 1f, 1f)
+                        val (wholeW, wholeH) = objW / c[2] to objH / c[3]
+                        val (fx, fy) = grip
+                        var (l, t, cw, chh) = c
+                        when (fx) {
+                            0f -> { val nl = (c[0] + objMove.x / wholeW).coerceIn(0f, c[0] + c[2] - 0.02f); cw = c[2] - (nl - c[0]); l = nl }
+                            1f -> cw = (c[2] + objMove.x / wholeW).coerceIn(0.02f, 1f - c[0])
                         }
-                        if (moved && !zoomed && obj != null && (onCorner || inside)) {
-                            // a move goes as the finger does; a resize along the object's own sides
-                            objMove += if (grip != null) unturn(d) else d
-                            vm.objectDrag = grip?.let { (fx, fy) ->
-                                // the dragged side moves; the opposite one stays
-                                val mx = if (fx == 0f) objMove.x.coerceAtMost(objW - 1f) else 0f
-                                val my = if (fy == 0f) objMove.y.coerceAtMost(objH - 1f) else 0f
-                                val dw = when (fx) { 0f -> -mx; 1f -> objMove.x.coerceAtLeast(1f - objW); else -> 0f }
-                                val dh = when (fy) { 0f -> -my; 1f -> objMove.y.coerceAtLeast(1f - objH); else -> 0f }
-                                Offset(mx, my) to Offset(dw, dh)
-                            } ?: (objMove to Offset.Zero)
-                            ch.consume()
-                            continue
+                        when (fy) {
+                            0f -> { val nt = (c[1] + objMove.y / wholeH).coerceIn(0f, c[1] + c[3] - 0.02f); chh = c[3] - (nt - c[1]); t = nt }
+                            1f -> chh = (c[3] + objMove.y / wholeH).coerceIn(0.02f, 1f - c[1])
                         }
-                        if (moved && !zoomed && (resizeCol != null || resizeRow != null)) {
-                            resized += if (resizeCol != null) d.x else d.y
-                            vm.resizePreview = Triple(resizeCol != null, (resizeCol ?: resizeRow)!!.index, resized / unit)
-                            ch.consume()
-                            continue
-                        }
-                        if (moved && !zoomed && (headerCol != null || headerRow != null)) {
-                            val maxRow = (sv?.maxRows ?: 1u) - 1u
-                            val maxCol = (sv?.maxCols ?: 1u) - 1u
-                            if (headerCol != null) {
-                                colAt(ch.position.x.coerceAtLeast(rowHeaderW + 1f))?.let { c ->
-                                    if (lastCell != (0u to c.index)) {
-                                        lastCell = 0u to c.index
-                                        vm.selectRange(CellRange(0u, minOf(headerCol.index, c.index), maxRow, maxOf(headerCol.index, c.index)))
-                                    }
+                        vm.cropPreview = listOf(l, t, cw, chh)
+                        vm.objectDrag = Offset((l - c[0]) * wholeW, (t - c[1]) * wholeH) to Offset((cw - c[2]) * wholeW, (chh - c[3]) * wholeH)
+                        ch.consume()
+                        continue
+                    }
+                    if (moved && !zoomed && obj != null && (onCorner || inside)) {
+                        // a move goes as the finger does; a resize along the object's own sides
+                        objMove += if (grip != null) unturn(d) else d
+                        vm.objectDrag = grip?.let { (fx, fy) ->
+                            // the dragged side moves; the opposite one stays
+                            val mx = if (fx == 0f) objMove.x.coerceAtMost(objW - 1f) else 0f
+                            val my = if (fy == 0f) objMove.y.coerceAtMost(objH - 1f) else 0f
+                            val dw = when (fx) { 0f -> -mx; 1f -> objMove.x.coerceAtLeast(1f - objW); else -> 0f }
+                            val dh = when (fy) { 0f -> -my; 1f -> objMove.y.coerceAtLeast(1f - objH); else -> 0f }
+                            Offset(mx, my) to Offset(dw, dh)
+                        } ?: (objMove to Offset.Zero)
+                        ch.consume()
+                        continue
+                    }
+                    if (moved && !zoomed && (resizeCol != null || resizeRow != null)) {
+                        resized += if (resizeCol != null) d.x else d.y
+                        vm.resizePreview = Triple(resizeCol != null, (resizeCol ?: resizeRow)!!.index, resized / unit)
+                        ch.consume()
+                        continue
+                    }
+                    if (moved && !zoomed && (headerCol != null || headerRow != null)) {
+                        val maxRow = (sv?.maxRows ?: 1u) - 1u
+                        val maxCol = (sv?.maxCols ?: 1u) - 1u
+                        if (headerCol != null) {
+                            colAt(ch.position.x.coerceAtLeast(rowHeaderW + 1f))?.let { c ->
+                                if (lastCell != (0u to c.index)) {
+                                    lastCell = 0u to c.index
+                                    vm.selectRange(CellRange(0u, minOf(headerCol.index, c.index), maxRow, maxOf(headerCol.index, c.index)))
                                 }
-                            } else if (headerRow != null) {
-                                rowAt(ch.position.y.coerceAtLeast(colHeaderH + 1f))?.let { r ->
-                                    if (lastCell != (r.index to 0u)) {
-                                        lastCell = r.index to 0u
-                                        vm.selectRange(CellRange(minOf(headerRow.index, r.index), 0u, maxOf(headerRow.index, r.index), maxCol))
-                                    }
+                            }
+                        } else if (headerRow != null) {
+                            rowAt(ch.position.y.coerceAtLeast(colHeaderH + 1f))?.let { r ->
+                                if (lastCell != (r.index to 0u)) {
+                                    lastCell = r.index to 0u
+                                    vm.selectRange(CellRange(minOf(headerRow.index, r.index), 0u, maxOf(headerRow.index, r.index), maxCol))
                                 }
                             }
-                            ch.consume()
-                            continue
                         }
-                        if (moved && !zoomed) {
-                            if (handle != 0 && fixed != null) {
-                                val r = rowAt(ch.position.y)
-                                val c = colAt(ch.position.x)
-                                if (r != null && c != null && lastCell != (r.index to c.index)) {
-                                    lastCell = r.index to c.index
-                                    val range = if (handle == 2) {
-                                        CellRange(fixed.firstRow, fixed.firstCol, r.index, c.index)
-                                    } else {
-                                        CellRange(r.index, c.index, fixed.lastRow, fixed.lastCol)
-                                    }
-                                    vm.selectRange(normalised(range))
+                        ch.consume()
+                        continue
+                    }
+                    if (moved && !zoomed) {
+                        if (handle != 0 && fixed != null) {
+                            val r = rowAt(ch.position.y)
+                            val c = colAt(ch.position.x)
+                            if (r != null && c != null && lastCell != (r.index to c.index)) {
+                                lastCell = r.index to c.index
+                                val range = if (handle == 2) {
+                                    CellRange(fixed.firstRow, fixed.firstCol, r.index, c.index)
+                                } else {
+                                    CellRange(r.index, c.index, fixed.lastRow, fixed.lastCol)
                                 }
-                            } else {
-                                scrollBy(d.x, d.y)
+                                vm.selectRange(normalised(range))
                             }
-                            ch.consume()
+                        } else {
+                            scrollBy(d.x, d.y)
                         }
+                        ch.consume()
                     }
-                    if (onRotate) {
-                        vm.rotateObject(vm.objectTurn ?: 0f)
-                        return@awaitEachGesture
+                }
+                if (zoomed) {
+                    vm.objectDrag = null
+                    vm.objectTurn = null
+                    vm.resizePreview = null
+                    vm.cropPreview = null
+                    return@gridGestures
+                }
+                if (onRotate) {
+                    vm.rotateObject(vm.objectTurn ?: 0f)
+                    return@gridGestures
+                }
+                val cut = vm.cropPreview
+                if (cut != null) {
+                    vm.objectDrag = null
+                    vm.cropPicture(cut[0].toDouble(), cut[1].toDouble(), (1f - cut[0] - cut[2]).toDouble().coerceAtLeast(0.0), (1f - cut[1] - cut[3]).toDouble().coerceAtLeast(0.0))
+                    return@gridGestures
+                }
+                if (obj != null && (onCorner || inside)) {
+                    val drag = vm.objectDrag
+                    vm.objectDrag = null
+                    if (moved && drag != null) {
+                        val (m, s) = drag
+                        vm.placeObject(obj.x + m.x / unit, obj.y + m.y / unit, obj.width + s.x / unit, obj.height + s.y / unit)
                     }
-                    val cut = vm.cropPreview
-                    if (cut != null) {
-                        vm.objectDrag = null
-                        vm.cropPicture(cut[0].toDouble(), cut[1].toDouble(), (1f - cut[0] - cut[2]).toDouble().coerceAtLeast(0.0), (1f - cut[1] - cut[3]).toDouble().coerceAtLeast(0.0))
-                        return@awaitEachGesture
+                    return@gridGestures
+                }
+                if (resizeCol != null || resizeRow != null) {
+                    vm.resizePreview = null
+                    if (moved) {
+                        val line = (resizeCol ?: resizeRow)!!
+                        val size = (line.size + resized / unit).coerceIn(2f, 1000f)
+                        if (resizeCol != null) vm.setColumnWidth(line.index, size) else vm.setRowHeight(line.index, size)
                     }
-                    if (obj != null && (onCorner || inside)) {
-                        val drag = vm.objectDrag
-                        vm.objectDrag = null
-                        if (moved && drag != null) {
-                            val (m, s) = drag
-                            vm.placeObject(obj.x + m.x / unit, obj.y + m.y / unit, obj.width + s.x / unit, obj.height + s.y / unit)
-                        }
-                        return@awaitEachGesture
-                    }
-                    if (resizeCol != null || resizeRow != null) {
-                        vm.resizePreview = null
-                        if (moved) {
-                            val line = (resizeCol ?: resizeRow)!!
-                            val size = (line.size + resized / unit).coerceIn(2f, 1000f)
-                            if (resizeCol != null) vm.setColumnWidth(line.index, size) else vm.setRowHeight(line.index, size)
-                        }
-                        return@awaitEachGesture
-                    }
-                    if (moved && !zoomed && handle == 0) {
-                        val vel = tracker.calculateVelocity()
-                        val speed = hypot(vel.x, vel.y).coerceAtMost(11000f)
-                        if (speed > 200f) {
-                            val (ux, uy) = vel.x / hypot(vel.x, vel.y) to vel.y / hypot(vel.x, vel.y)
-                            fling = scope.launch {
-                                var last = 0f
-                                AnimationState(0f, speed).animateDecay(decay) {
-                                    val step = value - last
-                                    last = value
-                                    scrollBy(step * ux, step * uy)
-                                }
+                    return@gridGestures
+                }
+                if (moved && handle == 0 && headerRow == null && headerCol == null) {
+                    val vel = tracker.calculateVelocity()
+                    val speed = hypot(vel.x, vel.y).coerceAtMost(11000f)
+                    if (speed > 200f) {
+                        val (ux, uy) = vel.x / hypot(vel.x, vel.y) to vel.y / hypot(vel.x, vel.y)
+                        fling = scope.launch {
+                            var last = 0f
+                            AnimationState(0f, speed).animateDecay(decay) {
+                                val step = value - last
+                                last = value
+                                scrollBy(step * ux, step * uy)
                             }
                         }
                     }
                 }
             },
     ) {
-        drawRect(GridColors.Cells)
-        val v = vm.viewport ?: return@Canvas
+        drawRect(palette.cells)
+        val v = mainPane ?: return@Canvas
         val grid = sv?.gridlines != false
         val pictures = vm.cellPictures
         val sheet = vm.info?.activeSheet
@@ -679,36 +760,36 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
         val x0 = rowHeaderW + fw
         val y0 = colHeaderH + fh
         clipRect(x0, y0, size.width, size.height) {
-            drawCells(context, v, unit, ::screenX, ::screenY, grid, density, cellPicture)
+            drawCells(palette, requireNotNull(mainPaneIndex), context, v, unit, ::screenX, ::screenY, grid, density, cellPicture)
             // the cell selection goes under the objects floating over the sheet
-            drawSelection(vm, v, ::screenX, ::screenY, density)
+            drawSelection(palette, vm, v, ::screenX, ::screenY, density)
             drawChartSource(source, v, ::screenX, ::screenY, density)
             drawFormulaRefs(refs, v, ::screenX, ::screenY, density)
             drawObjects(vm, unit, ::screenX, ::screenY, density, iconPainters)
         }
-        vm.frozenTop?.takeIf { fr > 0u }?.let { t ->
+        topPane?.takeIf { fr > 0u }?.let { t ->
             clipRect(x0, colHeaderH, size.width, y0) {
-                drawRect(GridColors.Cells, Offset(x0, colHeaderH), Size(size.width - x0, fh))
-                drawCells(context, t, unit, ::screenX, ::fixedY, grid, density, cellPicture)
-                drawSelection(vm, t, ::screenX, ::fixedY, density)
+                drawRect(palette.cells, Offset(x0, colHeaderH), Size(size.width - x0, fh))
+                drawCells(palette, requireNotNull(topPaneIndex), context, t, unit, ::screenX, ::fixedY, grid, density, cellPicture)
+                drawSelection(palette, vm, t, ::screenX, ::fixedY, density)
                 drawChartSource(source, t, ::screenX, ::fixedY, density)
                 drawFormulaRefs(refs, t, ::screenX, ::fixedY, density)
             }
         }
-        vm.frozenLeft?.takeIf { fc > 0u }?.let { l ->
+        leftPane?.takeIf { fc > 0u }?.let { l ->
             clipRect(rowHeaderW, y0, x0, size.height) {
-                drawRect(GridColors.Cells, Offset(rowHeaderW, y0), Size(fw, size.height - y0))
-                drawCells(context, l, unit, ::fixedX, ::screenY, grid, density, cellPicture)
-                drawSelection(vm, l, ::fixedX, ::screenY, density)
+                drawRect(palette.cells, Offset(rowHeaderW, y0), Size(fw, size.height - y0))
+                drawCells(palette, requireNotNull(leftPaneIndex), context, l, unit, ::fixedX, ::screenY, grid, density, cellPicture)
+                drawSelection(palette, vm, l, ::fixedX, ::screenY, density)
                 drawChartSource(source, l, ::fixedX, ::screenY, density)
                 drawFormulaRefs(refs, l, ::fixedX, ::screenY, density)
             }
         }
-        vm.frozenCorner?.takeIf { fr > 0u && fc > 0u }?.let { c ->
+        cornerPane?.takeIf { fr > 0u && fc > 0u }?.let { c ->
             clipRect(rowHeaderW, colHeaderH, x0, y0) {
-                drawRect(GridColors.Cells, Offset(rowHeaderW, colHeaderH), Size(fw, fh))
-                drawCells(context, c, unit, ::fixedX, ::fixedY, grid, density, cellPicture)
-                drawSelection(vm, c, ::fixedX, ::fixedY, density)
+                drawRect(palette.cells, Offset(rowHeaderW, colHeaderH), Size(fw, fh))
+                drawCells(palette, requireNotNull(cornerPaneIndex), context, c, unit, ::fixedX, ::fixedY, grid, density, cellPicture)
+                drawSelection(palette, vm, c, ::fixedX, ::fixedY, density)
                 drawChartSource(source, c, ::fixedX, ::fixedY, density)
                 drawFormulaRefs(refs, c, ::fixedX, ::fixedY, density)
             }
@@ -722,15 +803,15 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
             if (right != null && top != null && bottom != null) {
                 val w = 24f * density
                 val h = (bottom - top).coerceAtMost(28f * density)
-                drawRect(GridColors.Cells, Offset(right + 2f, top), Size(w, h))
-                drawRect(GridColors.HeaderLine, Offset(right + 2f, top), Size(w, h), style = Stroke(1f))
+                drawRect(palette.cells, Offset(right + 2f, top), Size(w, h))
+                drawRect(palette.headerLine, Offset(right + 2f, top), Size(w, h), style = Stroke(1f))
                 val path = androidx.compose.ui.graphics.Path().apply {
                     moveTo(right + 2f + w * 0.28f, top + h * 0.4f)
                     lineTo(right + 2f + w * 0.72f, top + h * 0.4f)
                     lineTo(right + 2f + w * 0.5f, top + h * 0.65f)
                     close()
                 }
-                drawPath(path, GridColors.OnHeader)
+                drawPath(path, palette.onHeader)
             }
         }
         // the handle that stretches the reference just tapped into the formula
@@ -738,8 +819,8 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
             val x = colEdge(b.lastCol, true)
             val y = rowEdge(b.lastRow, true)
             if (x != null && y != null) {
-                val color = refs.lastOrNull()?.color ?: GridColors.SheetAccent
-                drawCircle(GridColors.Cells, 6f * density, Offset(x, y))
+                val color = refs.lastOrNull()?.color ?: palette.sheetAccent
+                drawCircle(palette.cells, 6f * density, Offset(x, y))
                 drawCircle(color, 6f * density, Offset(x, y), style = Stroke(1.5f * density))
             }
         }
@@ -755,12 +836,12 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                 val p = editPaint
                 p.typeface = CellFonts.typeface(context, f?.font ?: "Calibri", f?.bold == true, f?.italic == true)
                 p.textSize = ((f?.size ?: 11f).coerceIn(1f, 409f) * 96f / 72f * unit).coerceAtLeast(1f)
-                p.color = GridColors.OnCells.toArgb()
+                p.color = palette.onCells.toArgb()
                 val pad = 2f * unit
                 val text = vm.editText
                 val end = maxOf(right, (left + 2 * pad + p.measureText(text)).coerceAtMost(size.width))
-                drawRect(GridColors.Cells, Offset(left, top), Size(end - left, bottom - top))
-                drawRect(GridColors.SheetAccent, Offset(left, top), Size(end - left, bottom - top), style = Stroke(2f * density))
+                drawRect(palette.cells, Offset(left, top), Size(end - left, bottom - top))
+                drawRect(palette.sheetAccent, Offset(left, top), Size(end - left, bottom - top), style = Stroke(2f * density))
                 drawIntoCanvas { canvas ->
                     val nc = canvas.nativeCanvas
                     nc.save()
@@ -771,7 +852,7 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                     for (r in refs + null) {
                         val to = r?.start ?: text.length
                         if (to > at) {
-                            p.color = GridColors.OnCells.toArgb()
+                            p.color = palette.onCells.toArgb()
                             nc.drawText(text, at, to, x, y, p)
                             x += p.measureText(text, at, to)
                         }
@@ -798,9 +879,9 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
         // a column or row being resized: a line where its edge will be
         vm.resizePreview?.let { (col, index, delta) ->
             if (col) {
-                colEdge(index, true)?.let { x -> drawLine(GridColors.SheetAccent, Offset(x + delta * unit, 0f), Offset(x + delta * unit, size.height), 1.5f * density) }
+                colEdge(index, true)?.let { x -> drawLine(palette.sheetAccent, Offset(x + delta * unit, 0f), Offset(x + delta * unit, size.height), 1.5f * density) }
             } else {
-                rowEdge(index, true)?.let { y -> drawLine(GridColors.SheetAccent, Offset(0f, y + delta * unit), Offset(size.width, y + delta * unit), 1.5f * density) }
+                rowEdge(index, true)?.let { y -> drawLine(palette.sheetAccent, Offset(0f, y + delta * unit), Offset(size.width, y + delta * unit), 1.5f * density) }
             }
         }
         // Fill: the block a drag would fill, dashed, and the arrows to drag
@@ -812,17 +893,17 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                     val r = colEdge(t.lastCol, true) ?: size.width
                     val b = rowEdge(t.lastRow, true) ?: size.height
                     val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f * density, 4f * density))
-                    drawRect(GridColors.SheetAccent, Offset(l, tp), Size(r - l, b - tp), style = Stroke(2f * density, pathEffect = dash))
+                    drawRect(palette.sheetAccent, Offset(l, tp), Size(r - l, b - tp), style = Stroke(2f * density, pathEffect = dash))
                 }
             }
             fillHandles()?.let { (rightPt, downPt) ->
-                drawFillArrow(rightPt, true, density)
-                drawFillArrow(downPt, false, density)
+                drawFillArrow(palette, rightPt, true, density)
+                drawFillArrow(palette, downPt, false, density)
             }
         }
         // the freeze lines
-        if (fr > 0u) drawLine(GridColors.HeaderLine, Offset(rowHeaderW, y0), Offset(size.width, y0), 1.5f * density)
-        if (fc > 0u) drawLine(GridColors.HeaderLine, Offset(x0, colHeaderH), Offset(x0, size.height), 1.5f * density)
+        if (fr > 0u) drawLine(palette.headerLine, Offset(rowHeaderW, y0), Offset(size.width, y0), 1.5f * density)
+        if (fc > 0u) drawLine(palette.headerLine, Offset(x0, colHeaderH), Offset(x0, size.height), 1.5f * density)
         if (headings) {
             val colPanes = buildList {
                 if (fc > 0u) add(HeaderPane(frozenColLines(), ::fixedX, rowHeaderW, x0))
@@ -832,10 +913,11 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
                 if (fr > 0u) add(HeaderPane(frozenRowLines(), ::fixedY, colHeaderH, y0))
                 add(HeaderPane(v.rows, ::screenY, y0, size.height))
             }
-            drawHeaders(vm, rowHeaderW, colHeaderH, rowBand, colBand, colPanes, rowPanes, density)
-            if (sv != null && (rowBand > 0f || colBand > 0f)) drawOutline(sv, rowBand, colBand, rowHeaderW, colHeaderH, lane, colPanes, rowPanes, density)
+            drawHeaders(palette, vm, rowHeaderW, colHeaderH, rowBand, colBand, colPanes, rowPanes, density)
+            if (sv != null && (rowBand > 0f || colBand > 0f)) drawOutline(palette, sv, rowBand, colBand, rowHeaderW, colHeaderH, lane, colPanes, rowPanes, density)
         }
     }
+    GridScrollbars(vm, rightTrack, bottomTrack, dragging, palette)
     // a shape's text typed in place
     vm.selectedObject?.takeIf { it.kind == "shape" && vm.editingShapeText == it.id.toLong() }?.let { o ->
         ShapeTextEditor(vm, o, screenX(o.x), screenY(o.y), (o.width * unit).toFloat(), (o.height * unit).toFloat(), unit)
@@ -900,12 +982,20 @@ fun GridView(vm: AppViewModel, modifier: Modifier = Modifier) {
     }
 }
 
+/** A new gesture uses current geometry, but zoom changes never restart a pinch in progress. */
+@Composable
+private fun Modifier.gridGestures(sheet: Any, size: Size, gesture: suspend AwaitPointerEventScope.() -> Unit): Modifier {
+    val current by rememberUpdatedState(gesture)
+    return pointerInput(sheet, size) { awaitEachGesture { current() } }
+}
+
 /**
  * The outline band over the headers' outer edge: the level buttons (1 shows only the top
  * summaries, the last everything), a bracket along each open group ending in its − button on the
  * summary line below (or right of) it, and a + for a closed group.
  */
 private fun DrawScope.drawOutline(
+    palette: SheetPalette,
     sv: io.github.artcraftandroid.gridcraft.core.SheetView,
     rowBand: Float,
     colBand: Float,
@@ -916,12 +1006,12 @@ private fun DrawScope.drawOutline(
     rowPanes: List<HeaderPane>,
     density: Float,
 ) {
-    val ink = GridColors.OutlineInk
+    val ink = palette.outlineInk
     val box = lane * 0.88f
     val stroke = 1f * density
     // a filled square with no border, as the phone app draws its outline buttons
     fun button(cx: Float, cy: Float, label: String) {
-        drawRect(GridColors.OutlineButton, Offset(cx - box / 2, cy - box / 2), Size(box, box))
+        drawRect(palette.outlineButton, Offset(cx - box / 2, cy - box / 2), Size(box, box))
         val arm = box * 0.24f
         when (label) {
             "-" -> drawLine(ink, Offset(cx - arm, cy), Offset(cx + arm, cy), stroke * 1.4f)
@@ -941,8 +1031,8 @@ private fun DrawScope.drawOutline(
         }
     }
     if (rowBand > 0f) {
-        drawRect(GridColors.OutlineBand, Offset(0f, 0f), Size(rowBand, size.height))
-        drawLine(GridColors.HeaderLine, Offset(rowBand - 0.5f, colBand), Offset(rowBand - 0.5f, size.height), 1f)
+        drawRect(palette.outlineBand, Offset(0f, 0f), Size(rowBand, size.height))
+        drawLine(palette.headerLine, Offset(rowBand - 0.5f, colBand), Offset(rowBand - 0.5f, size.height), 1f)
         for (k in 1..sv.rowLevels.toInt() + 1) button((k - 0.5f) * lane, (colBand + colHeaderH) / 2, k.toString())
         for (pane in rowPanes) {
             val lo = pane.lines.firstOrNull()?.index ?: continue
@@ -967,8 +1057,8 @@ private fun DrawScope.drawOutline(
         }
     }
     if (colBand > 0f) {
-        drawRect(GridColors.OutlineBand, Offset(0f, 0f), Size(size.width, colBand))
-        drawLine(GridColors.HeaderLine, Offset(rowBand, colBand - 0.5f), Offset(size.width, colBand - 0.5f), 1f)
+        drawRect(palette.outlineBand, Offset(0f, 0f), Size(size.width, colBand))
+        drawLine(palette.headerLine, Offset(rowBand, colBand - 0.5f), Offset(size.width, colBand - 0.5f), 1f)
         for (k in 1..sv.colLevels.toInt() + 1) button((rowBand + rowHeaderW) / 2, (k - 0.5f) * lane, k.toString())
         for (pane in colPanes) {
             val lo = pane.lines.firstOrNull()?.index ?: continue
@@ -992,13 +1082,13 @@ private fun DrawScope.drawOutline(
             }
         }
     }
-    if (rowBand > 0f && colBand > 0f) drawRect(GridColors.OutlineBand, Offset(0f, 0f), Size(rowBand, colBand))
+    if (rowBand > 0f && colBand > 0f) drawRect(palette.outlineBand, Offset(0f, 0f), Size(rowBand, colBand))
 }
 
 /** A Fill arrow: a round button pointing right or down. */
-private fun DrawScope.drawFillArrow(at: Offset, right: Boolean, density: Float) {
+private fun DrawScope.drawFillArrow(palette: SheetPalette, at: Offset, right: Boolean, density: Float) {
     val r = 11f * density
-    drawCircle(GridColors.SheetAccent, r, at)
+    drawCircle(palette.sheetAccent, r, at)
     drawCircle(Color.White, r, at, style = Stroke(1.5f * density))
     val a = r * 0.45f
     val tri = androidx.compose.ui.graphics.Path().apply {
@@ -1031,7 +1121,18 @@ private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 private val editPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
+/** Reuse these lookups across pans, zoom frames and selection changes within a buffered viewport. */
+private class PaneIndex(v: Viewport) {
+    val rowOf = v.rows.associateBy { it.index }
+    val colOf = v.cols.associateBy { it.index }
+    val occupied = hashSetOf<Long>().apply {
+        for (cell in v.cells) if (cell.text.isNotEmpty()) add((cell.row.toLong() shl 20) or cell.col.toLong())
+    }
+}
+
 private fun DrawScope.drawCells(
+    palette: SheetPalette,
+    index: PaneIndex,
     context: android.content.Context,
     v: Viewport,
     unit: Float,
@@ -1044,10 +1145,8 @@ private fun DrawScope.drawCells(
     val rows = v.rows
     val cols = v.cols
     if (rows.isEmpty() || cols.isEmpty()) return
-    val rowOf = HashMap<UInt, Line>(rows.size * 2)
-    for (r in rows) rowOf[r.index] = r
-    val colOf = HashMap<UInt, Line>(cols.size * 2)
-    for (c in cols) colOf[c.index] = c
+    val rowOf = index.rowOf
+    val colOf = index.colOf
     val top = screenY(rows.first().start)
     val bottom = screenY(rows.last().start + rows.last().size)
     val left = screenX(cols.first().start)
@@ -1067,15 +1166,15 @@ private fun DrawScope.drawCells(
         return floatArrayOf(screenX(c0.start), screenY(r0.start), screenX(c1.start + c1.size), screenY(r1.start + r1.size))
     }
 
-    // fills
-    for (c in v.cells) {
+    // Fills are painted over gridlines below when those are enabled.
+    if (!gridlines) for (c in v.cells) {
         val fill = c.fill ?: continue
         val r = cellRect(c) ?: continue
         drawRect(Color(fill), Offset(r[0], r[1]), Size(r[2] - r[0], r[3] - r[1]))
     }
     // gridlines, broken where a fill or a merged block covers them
     if (gridlines) {
-        val grid = GridColors.GridLine
+        val grid = palette.gridLine
         for (c in cols) {
             val x = screenX(c.start + c.size) - 0.5f
             drawLine(grid, Offset(x, top), Offset(x, bottom), 1f)
@@ -1084,7 +1183,7 @@ private fun DrawScope.drawCells(
             val y = screenY(r.start + r.size) - 0.5f
             drawLine(grid, Offset(left, y), Offset(right, y), 1f)
         }
-        val cover = GridColors.Cells
+        val cover = palette.cells
         for (m in merges) {
             val r0 = rowOf[m.firstRow] ?: continue
             val c0 = colOf[m.firstCol] ?: continue
@@ -1109,7 +1208,7 @@ private fun DrawScope.drawCells(
         val w = (r[2] - r[0] - 2 * pad) * bar.fraction
         val h = r[3] - r[1] - 2 * pad
         if (w <= 0f || h <= 0f) continue
-        val col = Color(bar.color)
+        val col = Color(bar.color).let { if (palette.dark && c.fill == null) it.copy(alpha = 0.38f) else it }
         if (bar.gradient) {
             // shaded off to clear at its end (white on a light sheet, not a glare on a dark one), with an edge in its colour
             drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(col, col.copy(alpha = 0.12f)), x0, x0 + w), Offset(x0, r[1] + pad), Size(w, h))
@@ -1119,22 +1218,24 @@ private fun DrawScope.drawCells(
         }
     }
     // text
-    val occupied = HashSet<Long>(v.cells.size * 2)
-    for (c in v.cells) if (c.text.isNotEmpty()) occupied.add((c.row.toLong() shl 20) or c.col.toLong())
+    val occupied = index.occupied
     drawIntoCanvas { canvas ->
         val nc = canvas.nativeCanvas
         for (c in v.cells) {
             if (c.text.isEmpty()) continue
             val r = cellRect(c) ?: continue
-            drawCellText(nc, context, c, r, unit, occupied, cols, screenX)
+            // Text may spill horizontally into empty neighbours, but is clipped to its row.
+            if (r[3] < 0f || r[1] > size.height) continue
+            drawCellText(nc, context, c, r, unit, occupied, cols, screenX, palette.dark)
         }
         // borders
         for (c in v.cells) {
+            if (c.top == null && c.bottom == null && c.left == null && c.right == null) continue
             val r = cellRect(c) ?: continue
-            edge(nc, c.top, r[0], r[1], r[2], r[1], density)
-            edge(nc, c.bottom, r[0], r[3], r[2], r[3], density)
-            edge(nc, c.left, r[0], r[1], r[0], r[3], density)
-            edge(nc, c.right, r[2], r[1], r[2], r[3], density)
+            edge(nc, palette.dark && c.fill == null, c.top, r[0], r[1], r[2], r[1], density)
+            edge(nc, palette.dark && c.fill == null, c.bottom, r[0], r[3], r[2], r[3], density)
+            edge(nc, palette.dark && c.fill == null, c.left, r[0], r[1], r[0], r[3], density)
+            edge(nc, palette.dark && c.fill == null, c.right, r[2], r[1], r[2], r[3], density)
         }
     }
     // sparklines, in their cells' own space
@@ -1189,7 +1290,7 @@ private fun DrawScope.drawCells(
             val y0 = (r[1] + r[3]) / 2 - side / 2
             val radius = androidx.compose.ui.geometry.CornerRadius(side * 0.18f)
             if (on) {
-                drawRoundRect(GridColors.SheetAccent, Offset(x0, y0), Size(side, side), radius)
+                drawRoundRect(palette.sheetAccent, Offset(x0, y0), Size(side, side), radius)
                 val tick = androidx.compose.ui.graphics.Path().apply {
                     moveTo(x0 + side * 0.22f, y0 + side * 0.52f)
                     lineTo(x0 + side * 0.42f, y0 + side * 0.72f)
@@ -1197,16 +1298,16 @@ private fun DrawScope.drawCells(
                 }
                 drawPath(tick, Color.White, style = Stroke(side * 0.12f, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
             } else {
-                drawRoundRect(GridColors.Cells, Offset(x0, y0), Size(side, side), radius)
-                drawRoundRect(GridColors.OnHeader, Offset(x0, y0), Size(side, side), radius, style = Stroke(1.2f * density))
+                drawRoundRect(palette.cells, Offset(x0, y0), Size(side, side), radius)
+                drawRoundRect(palette.onHeader, Offset(x0, y0), Size(side, side), radius, style = Stroke(1.2f * density))
             }
         }
         if (c.filterButton) {
             val side = minOf(r[3] - r[1] - 2f, 16f * density)
             val x0 = r[2] - side - 1f
             val y0 = r[3] - side - 1f
-            drawRect(GridColors.Cells, Offset(x0, y0), Size(side, side))
-            drawRect(GridColors.HeaderLine, Offset(x0, y0), Size(side, side), style = Stroke(1f))
+            drawRect(palette.cells, Offset(x0, y0), Size(side, side))
+            drawRect(palette.headerLine, Offset(x0, y0), Size(side, side), style = Stroke(1f))
             val path = androidx.compose.ui.graphics.Path().apply {
                 if (c.filtered) {
                     // a funnel: the column is filtered
@@ -1223,7 +1324,7 @@ private fun DrawScope.drawCells(
                 }
                 close()
             }
-            drawPath(path, GridColors.OnHeader)
+            drawPath(path, palette.onHeader)
         }
     }
 }
@@ -1473,9 +1574,9 @@ internal fun drawCfIcon(nc: android.graphics.Canvas, x: Float, y: Float, s: Floa
     }
 }
 
-private fun edge(nc: android.graphics.Canvas, e: Edge?, x0: Float, y0: Float, x1: Float, y1: Float, density: Float) {
+private fun edge(nc: android.graphics.Canvas, dark: Boolean, e: Edge?, x0: Float, y0: Float, x1: Float, y1: Float, density: Float) {
     e ?: return
-    linePaint.color = e.color
+    linePaint.color = if (dark && contrastRatio(e.color, 0xFF171E28.toInt()) < 2.0) 0xFF8090A4.toInt() else e.color
     linePaint.strokeWidth = when (e.stroke) {
         BorderStroke.HAIR -> 1f
         BorderStroke.MEDIUM, BorderStroke.MEDIUM_DASHED, BorderStroke.MEDIUM_DASH_DOT, BorderStroke.MEDIUM_DASH_DOT_DOT, BorderStroke.SLANT_DASH_DOT -> 1.4f * density
@@ -1513,12 +1614,13 @@ private fun drawCellText(
     occupied: Set<Long>,
     cols: List<Line>,
     screenX: (Double) -> Float,
+    dark: Boolean,
 ) {
     val p = textPaint
     p.typeface = CellFonts.typeface(context, c.font, c.bold, c.italic)
     // points to sheet units (96 per inch), then to pixels
     p.textSize = (c.size.coerceIn(1f, 409f) * 96f / 72f * unit).coerceAtLeast(1f)
-    p.color = c.color
+    p.color = sheetText(c.color, c.fill, dark)
     p.isUnderlineText = c.underline > 0u
     p.isStrikeThruText = c.strike
     val pad = 2f * unit
@@ -2321,7 +2423,7 @@ internal fun drawPrim(nc: android.graphics.Canvas, pr: io.github.artcraftandroid
     }
 }
 
-private fun DrawScope.drawSelection(vm: AppViewModel, v: Viewport, screenX: (Double) -> Float, screenY: (Double) -> Float, density: Float) {
+private fun DrawScope.drawSelection(palette: SheetPalette, vm: AppViewModel, v: Viewport, screenX: (Double) -> Float, screenY: (Double) -> Float, density: Float) {
     val sel = vm.selection ?: return
     val rows = v.rows
     val cols = v.cols
@@ -2330,7 +2432,7 @@ private fun DrawScope.drawSelection(vm: AppViewModel, v: Viewport, screenX: (Dou
     fun rowEnd(i: UInt): Double = rows.lastOrNull { it.index <= i }?.let { it.start + it.size } ?: rows.first().start
     fun colStart(i: UInt): Double = cols.firstOrNull { it.index >= i }?.start ?: if (i < cols.first().index) cols.first().start else cols.last().start + cols.last().size
     fun colEnd(i: UInt): Double = cols.lastOrNull { it.index <= i }?.let { it.start + it.size } ?: cols.first().start
-    val accent = GridColors.SheetAccent
+    val accent = palette.sheetAccent
     // the active cell stays clear inside its block
     val ar = sel.activeRow
     val ac = sel.activeCol
@@ -2347,11 +2449,11 @@ private fun DrawScope.drawSelection(vm: AppViewModel, v: Viewport, screenX: (Dou
         if (x1 <= x0 || y1 <= y0 || (r.firstRow == r.lastRow && r.firstCol == r.lastCol)) continue
         val holds = ar in r.firstRow..r.lastRow && ac in r.firstCol..r.lastCol
         if (!holds) {
-            drawRect(GridColors.Selection, Offset(x0, y0), Size(x1 - x0, y1 - y0))
+            drawRect(palette.selection, Offset(x0, y0), Size(x1 - x0, y1 - y0))
             continue
         }
         // above, below, then either side of the active cell
-        val fill = GridColors.Selection
+        val fill = palette.selection
         if (ay0 > y0) drawRect(fill, Offset(x0, y0), Size(x1 - x0, ay0 - y0))
         if (y1 > ay1) drawRect(fill, Offset(x0, ay1), Size(x1 - x0, y1 - ay1))
         if (ax0 > x0) drawRect(fill, Offset(x0, ay0), Size(ax0 - x0, ay1 - ay0))
@@ -2371,11 +2473,11 @@ private fun DrawScope.drawSelection(vm: AppViewModel, v: Viewport, screenX: (Dou
     val rowsHere = rows.first().index..rows.last().index
     val colsHere = cols.first().index..cols.last().index
     if (cur.firstRow in rowsHere && cur.firstCol in colsHere) {
-        drawCircle(GridColors.Cells, handle, Offset(x0, y0))
+        drawCircle(palette.cells, handle, Offset(x0, y0))
         drawCircle(accent, handle, Offset(x0, y0), style = Stroke(1.5f * density))
     }
     if (cur.lastRow in rowsHere && cur.lastCol in colsHere) {
-        drawCircle(GridColors.Cells, handle, Offset(x1, y1))
+        drawCircle(palette.cells, handle, Offset(x1, y1))
         drawCircle(accent, handle, Offset(x1, y1), style = Stroke(1.5f * density))
     }
 }
@@ -2445,9 +2547,9 @@ private fun DrawScope.drawFormulaRefs(refs: List<FormulaRef>, v: Viewport, scree
     }
 }
 
-private fun DrawScope.drawHeaders(vm: AppViewModel, rowHeaderW: Float, colHeaderH: Float, rowBand: Float, colBand: Float, colPanes: List<HeaderPane>, rowPanes: List<HeaderPane>, density: Float) {
-    val fill = GridColors.HeaderFill
-    val line = GridColors.HeaderLine
+private fun DrawScope.drawHeaders(palette: SheetPalette, vm: AppViewModel, rowHeaderW: Float, colHeaderH: Float, rowBand: Float, colBand: Float, colPanes: List<HeaderPane>, rowPanes: List<HeaderPane>, density: Float) {
+    val fill = palette.headerFill
+    val line = palette.headerLine
     drawRect(fill, Offset(0f, 0f), Size(size.width, colHeaderH))
     drawRect(fill, Offset(0f, 0f), Size(rowHeaderW, size.height))
     val sel = vm.selection
@@ -2471,8 +2573,8 @@ private fun DrawScope.drawHeaders(vm: AppViewModel, rowHeaderW: Float, colHeader
                 val x1 = pane.at(c.start + c.size)
                 if (x1 < pane.from || x0 > pane.to) continue
                 val on = colSelected(c.index)
-                if (on) drawRectNative(nc, x0, 0f, x1, colHeaderH, GridColors.HeaderSelected.toArgb())
-                p.color = (if (on) GridColors.OnHeaderSelected else GridColors.OnHeader).toArgb()
+                if (on) drawRectNative(nc, x0, 0f, x1, colHeaderH, palette.headerSelected.toArgb())
+                p.color = (if (on) palette.onHeaderSelected else palette.onHeader).toArgb()
                 val label = columnLetters(c.index.toInt())
                 nc.drawText(label, (x0 + x1) / 2 - p.measureText(label) / 2, (colBand + colHeaderH) / 2 - (p.ascent() + p.descent()) / 2, p)
                 nc.drawLine(x1 - 0.5f, 0f, x1 - 0.5f, colHeaderH, linePaint)
@@ -2487,10 +2589,10 @@ private fun DrawScope.drawHeaders(vm: AppViewModel, rowHeaderW: Float, colHeader
                 val y1 = pane.at(r.start + r.size)
                 if (y1 < pane.from || y0 > pane.to) continue
                 val on = rowSelected(r.index)
-                if (on) drawRectNative(nc, 0f, y0, rowHeaderW, y1, GridColors.HeaderSelected.toArgb())
+                if (on) drawRectNative(nc, 0f, y0, rowHeaderW, y1, palette.headerSelected.toArgb())
                 // a row a filter shows has its number in blue
                 val filtered = vm.sheetView?.filteredRows?.let { r.index in it.first..it.last } == true
-                p.color = (if (on) GridColors.OnHeaderSelected else if (filtered) GridColors.FilteredRow else GridColors.OnHeader).toArgb()
+                p.color = (if (on) palette.onHeaderSelected else if (filtered) palette.filteredRow else palette.onHeader).toArgb()
                 val label = (r.index.toLong() + 1).toString()
                 nc.drawText(label, (rowBand + rowHeaderW) / 2 - p.measureText(label) / 2, (y0 + y1) / 2 - (p.ascent() + p.descent()) / 2, p)
                 nc.drawLine(0f, y1 - 0.5f, rowHeaderW, y1 - 0.5f, linePaint)
@@ -2509,7 +2611,7 @@ private fun DrawScope.drawHeaders(vm: AppViewModel, rowHeaderW: Float, colHeader
         lineTo(rowHeaderW - 4f * density - t, colHeaderH - 4f * density)
         close()
     }
-    drawPath(path, GridColors.HeaderLine)
+    drawPath(path, palette.headerLine)
 }
 
 private val rectPaint = Paint()

@@ -39,8 +39,8 @@ fun EditorScreen(vm: AppViewModel) {
             vm.cellMenu -> vm.cellMenu = false
             vm.findOpen -> vm.closeFind()
             vm.tabsOpen -> vm.tabsOpen = false
-            vm.tellMeOpen && vm.panels.isEmpty() -> vm.tellMeOpen = false
-            vm.panels.isNotEmpty() -> vm.popPanel()
+            vm.paletteOpen && vm.tellMeOpen && vm.panels.isEmpty() -> vm.tellMeOpen = false
+            vm.paletteOpen && vm.panels.isNotEmpty() -> vm.popPanel()
             vm.paletteOpen -> vm.collapsePalette()
             vm.editing -> vm.cancelEdit()
             else -> vm.closeWorkbook()
@@ -48,6 +48,10 @@ fun EditorScreen(vm: AppViewModel) {
     }
     vm.cards?.let { t ->
         Box(Modifier.fillMaxSize().background(GridColors.StatusBand).statusBarsPadding().navigationBarsPadding().imePadding()) { CardsScreen(vm, t) }
+        return
+    }
+    if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600) {
+        TabletEditor(vm)
         return
     }
     Column(Modifier.fillMaxSize().background(GridColors.StatusBand).statusBarsPadding().navigationBarsPadding().imePadding()) {

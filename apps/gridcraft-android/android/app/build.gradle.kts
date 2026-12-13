@@ -123,7 +123,7 @@ abstract class UniffiBindgen : DefaultTask() {
 
 /**
  * Files from GridCraft's `assets/` the app ships, copied at build time rather than duplicated:
- * its app icon and the icons' licence. [targets] maps each file name to its path in the generated
+ * the icons' licence. [targets] maps each file name to its path in the generated
  * resource (or asset) folder.
  */
 abstract class GridcraftAssets : DefaultTask() {
@@ -282,7 +282,7 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "io.github.artcraftandroid.gridcraft"
+        applicationId = "com.desksuite.griddesk"
         minSdk = minApi
         targetSdk = 36
         versionCode = appVersionCode
@@ -350,13 +350,6 @@ androidComponents {
             library.set(cargoBuild.flatMap { it.outputDir.file("${rustAbis.first()}/libgridcraft_android.so") })
         }
         val assetsDir = File(cargoWorkspaceDir, "assets")
-        val res = tasks.register<GridcraftAssets>("gridcraftResources$name") {
-            val map = mapOf(
-                "app-icon/hicolor/512x512/apps/ai.storyteller.gridcraft.png" to "drawable-nodpi/ic_launcher_tile.png",
-            )
-            files.from(map.keys.map { File(assetsDir, it) })
-            targets.set(map.mapKeys { (k, _) -> k.substringAfterLast('/') })
-        }
         val licences = tasks.register<GridcraftAssets>("gridcraftLicences$name") {
             files.from(File(assetsDir, "icons/LICENSE-lucide.txt"))
             targets.set(mapOf("LICENSE-lucide.txt" to "licences/LICENSE-lucide.txt"))
@@ -390,7 +383,6 @@ androidComponents {
         variant.sources.java?.addGeneratedSourceDirectory(icons, LucideIconsTask::outputDir)
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdkBuild::outputDir)
         variant.sources.java?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::outputDir)
-        variant.sources.res?.addGeneratedSourceDirectory(res, GridcraftAssets::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(licences, GridcraftAssets::outputDir)
     }
 }

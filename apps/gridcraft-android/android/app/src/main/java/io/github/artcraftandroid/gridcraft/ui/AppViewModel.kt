@@ -15,6 +15,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.artcraftandroid.gridcraft.ui.editor.GridAxis
+import io.github.artcraftandroid.gridcraft.ui.editor.pageDelta
+import io.github.artcraftandroid.gridcraft.ui.editor.usedEnd
 import io.github.artcraftandroid.gridcraft.GridcraftApplication
 import io.github.artcraftandroid.gridcraft.core.CellFormat
 import io.github.artcraftandroid.gridcraft.core.CellRange
@@ -27,6 +30,10 @@ import io.github.artcraftandroid.gridcraft.core.SheetView
 import io.github.artcraftandroid.gridcraft.core.Viewport
 import io.github.artcraftandroid.gridcraft.core.WorkbookInfo
 import io.github.artcraftandroid.gridcraft.engine.Engine
+import io.github.artcraftandroid.gridcraft.engine.FolderCrumb
+import io.github.artcraftandroid.gridcraft.engine.FolderEntry
+import io.github.artcraftandroid.gridcraft.engine.PinnedFolder
+import io.github.artcraftandroid.gridcraft.engine.PinnedFolders
 import io.github.artcraftandroid.gridcraft.engine.RecentFile
 import io.github.artcraftandroid.gridcraft.engine.RecentFiles
 import io.github.artcraftandroid.gridcraft.engine.WorkbookFiles
@@ -37,6 +44,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class Screen { Start, Editor, Settings }
@@ -86,10 +95,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var frozenCorner by mutableStateOf<Viewport?>(null)
         private set
 
+    internal data class SheetBounds(val width: Double, val height: Double, val usedWidth: Double, val usedHeight: Double)
+    internal var bounds by mutableStateOf(SheetBounds(0.0, 0.0, 0.0, 0.0))
+        private set
+
     /** The grid's scroll position (sheet units) and zoom (1 = 100%). */
     var scrollX by mutableStateOf(0.0)
     var scrollY by mutableStateOf(0.0)
     var zoom by mutableFloatStateOf(1f)
+
+    var darkSheetOverride by mutableStateOf<Boolean?>(null)
+        private set
+    val darkSheet: Boolean get() = darkSheetOverride ?: GridColors.dark
+
+    fun toggleDarkSheet() {
+        darkSheetOverride = io.github.artcraftandroid.gridcraft.ui.editor.nextSheetOverride(darkSheetOverride, GridColors.dark)
+    }
 
     /** The formula bar is editing the active cell; what it holds. */
     var editing by mutableStateOf(false)
@@ -1031,13 +1052,171 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     /** The workbook's own file, when it came from one the app may write back to. */
-    private var fileUri: Uri? = null
-    private var fileWritable = false
+    private var fileUri by mutableStateOf<Uri?>(null)
+    private var fileWritable by mutableStateOf(false)
     var fileName by mutableStateOf("Book")
         private set
 
     var recent by mutableStateOf(listOf<RecentFile>())
         private set
+    // Pinned Folder Browser (Browse panel on the Home screen)
+
+    private val pinnedFoldersStore = PinnedFolders(File(app.filesDir, "folders.json"))
+
+    var pinnedFolders by mutableStateOf<List<PinnedFolder>>(emptyList())
+        private set
+    var activeFolder by mutableStateOf<PinnedFolder?>(null)
+        private set
+    var folderTrail by mutableStateOf<List<FolderCrumb>>(emptyList())
+        private set
+    var folderEntries by mutableStateOf<List<FolderEntry>>(emptyList())
+        private set
+    var folderLoading by mutableStateOf(false)
+        private set
+    var folderError by mutableStateOf<String?>(null)
+        private set
+
+    private var folderQuery: Job? = null
+    private val pinLock = Mutex()
+
+    private fun loadPinnedFolders() {
+        viewModelScope.launch {
+            pinLock.withLock {
+                pinnedFolders = withContext(Dispatchers.IO) { pinnedFoldersStore.list() }
+            }
+        }
+    }
+
+    /** Pin a folder chosen via `OpenDocumentTree` and immediately open it in the Browse list. */
+    fun pinFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val rootId = PinnedFolders.rootId(treeUri)
+            if (rootId.isNullOrBlank()) {
+                message = "That folder can't be accessed. Choose a subfolder inside Documents."
+                return@launch
+            }
+            val (name, subtitle) = withContext(Dispatchers.IO) {
+                PinnedFolders.resolveFolderMeta(ctx, treeUri)
+            }
+            val folder = PinnedFolder(
+                treeUri = treeUri.toString(),
+                name = name,
+                subtitle = subtitle,
+                added = System.currentTimeMillis(),
+            )
+            if (!updatePins { pinnedFoldersStore.pin(folder) }) return@launch
+            folderError = null
+            openFolder(folder)
+        }
+    }
+
+    /** Remove a pinned folder and release its persisted SAF permission. */
+    fun unpinFolder(treeUri: String) {
+        if (activeFolder?.treeUri == treeUri) closeFolder()
+        viewModelScope.launch {
+            updatePins { pinnedFoldersStore.unpin(treeUri) }
+        }
+    }
+
+    /** Serialize updates and release grants for removed or evicted pins. */
+    private suspend fun updatePins(change: () -> List<PinnedFolder>): Boolean = pinLock.withLock {
+        val old = pinnedFolders
+        val updated = withContext(Dispatchers.IO) { runCatching(change) }.getOrElse {
+            tell("Could not save pinned folders.")
+            return@withLock false
+        }
+        pinnedFolders = updated
+        val resolver = getApplication<Application>().contentResolver
+        for (removed in old.filter { pin -> updated.none { it.treeUri == pin.treeUri } }) {
+            runCatching {
+                resolver.releasePersistableUriPermission(
+                    Uri.parse(removed.treeUri),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+        }
+        true
+    }
+
+    /** Open [folder] in the Home screen's Folder Browser. */
+    fun openFolder(folder: PinnedFolder) {
+        val treeUri = Uri.parse(folder.treeUri)
+        val rootId = PinnedFolders.rootId(treeUri)
+        if (rootId.isNullOrBlank()) {
+            tell("This folder can no longer be accessed.")
+            return
+        }
+        activeFolder = folder
+        folderTrail = listOf(FolderCrumb(rootId, folder.name))
+        loadFolderChildren(treeUri, rootId)
+    }
+
+    /** Return from Folder Browser back to Recent / Favorites. */
+    fun closeFolder() {
+        folderQuery?.cancel()
+        activeFolder = null
+        folderTrail = emptyList()
+        folderEntries = emptyList()
+        folderLoading = false
+        folderError = null
+    }
+
+    /** Step into subfolder [entry] or open a supported document in the editor. */
+    fun openFolderEntry(entry: FolderEntry) {
+        val folder = activeFolder ?: return
+        if (entry.isDirectory) {
+            folderTrail = folderTrail + FolderCrumb(entry.documentId, entry.name)
+            loadFolderChildren(Uri.parse(folder.treeUri), entry.documentId)
+        } else {
+            val uri = Uri.parse(entry.uri)
+            val writable = getApplication<Application>().checkCallingOrSelfUriPermission(
+                uri, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            open(uri, writable)
+        }
+    }
+
+    /** Navigate directly to breadcrumb index [index] inside the active folder. */
+    fun navigateFolderTo(index: Int) {
+        val folder = activeFolder ?: return
+        if (index !in folderTrail.indices) return
+        folderTrail = folderTrail.take(index + 1)
+        loadFolderChildren(Uri.parse(folder.treeUri), folderTrail.last().documentId)
+    }
+
+    /** Go up one subfolder level, or close the folder browser if already at its root. */
+    fun navigateFolderUp() {
+        if (folderTrail.size > 1) navigateFolderTo(folderTrail.lastIndex - 1) else closeFolder()
+    }
+
+    fun refreshActiveFolder() {
+        val folder = activeFolder ?: return
+        val current = folderTrail.lastOrNull() ?: return
+        loadFolderChildren(Uri.parse(folder.treeUri), current.documentId)
+    }
+
+    private fun loadFolderChildren(treeUri: Uri, parentDocumentId: String) {
+        folderQuery?.cancel()
+        folderEntries = emptyList()
+        folderLoading = true
+        folderError = null
+        folderQuery = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    PinnedFolders.listChildren(ctx, treeUri, parentDocumentId)
+                }
+            }
+            if (activeFolder?.treeUri != treeUri.toString()) return@launch
+            folderLoading = false
+            result.onSuccess { folderEntries = it }.onFailure {
+                folderEntries = emptyList()
+                folderError = "Cannot read this folder. Refresh or grant access again."
+            }
+        }
+    }
+
     private val recents = RecentFiles(File(app.filesDir, "recent.json"))
 
     /** The activity picks a photo (`photo`) or takes one (`camera`) for Insert › Pictures. */
@@ -1056,6 +1235,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             WorkbookFiles.clearCache(app)
+            loadPinnedFolders()
             recent = withContext(Dispatchers.IO) { recents.list() }
             val e = (app as GridcraftApplication).engine.await()
             e.onSuccess { engine = it }.onFailure { message = "The spreadsheet engine couldn't start: ${it.userMessage}" }
@@ -1099,17 +1279,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (commentsOpen) commentList = e.view { comments() }
         val sheetChanged = info?.activeSheet != i.activeSheet || info?.documentId != i.documentId
         val freezeChanged = sheetView?.frozenRows != v.frozenRows || sheetView?.frozenCols != v.frozenCols
-        info = i
-        sheetView = v
-        if (sheetChanged || freezeChanged) {
-            val (w, h) = e.view { colLeft(v.frozenCols) to rowTop(v.frozenRows) }
-            frozenW = if (v.frozenCols > 0u) w else 0.0
-            frozenH = if (v.frozenRows > 0u) h else 0.0
+        if (sheetChanged || freezeChanged || info?.revision != i.revision) {
+            val (extent, w, h) = e.view {
+                Triple(
+                    SheetBounds(colLeft(v.maxCols), rowTop(v.maxRows), colLeft(v.usedCols), rowTop(v.usedRows)),
+                    colLeft(v.frozenCols), rowTop(v.frozenRows),
+                )
+            }
+            bounds = extent
+            frozenW = w
+            frozenH = h
             if (!sheetChanged) {
                 scrollX = scrollX.coerceAtLeast(frozenW)
                 scrollY = scrollY.coerceAtLeast(frozenH)
             }
         }
+        info = i
+        sheetView = v
         selection = s
         format = f
         if (sheetChanged) {
@@ -1186,12 +1372,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val file = withContext(Dispatchers.IO) { WorkbookFiles.copyToCache(app, uri, name) }
         e.command { open(file.absolutePath, null) }
         fileUri = uri
-        fileWritable = writable
+        fileWritable = WorkbookFiles.canSaveInPlace(name, writable)
         fileName = name.substringBeforeLast('.', name)
         editing = false
         refresh(e)
         screen = Screen.Editor
         sheetsBar = true
+        recordRecent(uri, name)
+    }
+
+    private suspend fun recordRecent(uri: Uri, name: String) {
+        val app = getApplication<Application>()
         val place = withContext(Dispatchers.IO) { RecentFiles.placeOf(app, uri) }
         val entry = RecentFile(uri.toString(), name, System.currentTimeMillis(), place)
         recent = withContext(Dispatchers.IO) {
@@ -1274,12 +1465,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // the file can't be written (it was handed over to view, or moved): AutoSave stops
             // trying, and closing asks before the changes go
             if (uri == fileUri) fileWritable = false
+            if (closeAfterSave) cancelClose()
             message = "This file can't be changed here. Save a copy to keep your changes."
             return@launchEngine
         }
+        val newDestination = uri != fileUri
         fileUri = uri
         fileWritable = true
-        fileName = withContext(Dispatchers.IO) { WorkbookFiles.displayName(app, uri) }.substringBeforeLast('.')
+        val savedName = withContext(Dispatchers.IO) { WorkbookFiles.displayName(app, uri) }
+        fileName = savedName.substringBeforeLast('.')
+        if (newDestination) recordRecent(uri, savedName)
         info = e.command { info() }
         if (closeAfterSave) closeWorkbook(force = true)
     }
@@ -1290,15 +1485,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dialog = "closeUnsaved"
             return
         }
-        if (!force) autoSaveNow()
+        autoSaveJob?.cancel()
+        if (!force && info?.dirty == true) {
+            // File > New/Open can immediately replace the engine's active workbook.
+            saveAndClose()
+            return
+        }
         dialog = null
         editing = false
-        paletteOpen = false
-        panels = emptyList()
-        findOpen = false
+        collapsePalette()
+        closeFind()
         cellMenu = false
         closeAfterSave = false
+        commentsOpen = false
+        drawTool = ""
+        pickingList = false
+        closeFilter()
         screen = Screen.Start
+        refreshActiveFolder()
     }
 
     /** The workbook has a file of its own the app may write. */
@@ -1309,6 +1513,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Save As was asked for by closing: the workbook closes once it is saved. */
     private var closeAfterSave = false
+
+    /** An abandoned New/Open request must not fire on the next ordinary close. */
+    fun cancelClose() {
+        dialog = null
+        closeAfterSave = false
+        startTab = "Home"
+    }
 
     fun saveAndClose() {
         dialog = null
@@ -1350,26 +1561,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun requestViewport(force: Boolean) {
         val e = engine ?: return
-        val w = window ?: return
+        if (window == null) return
+        // A render already in flight can cover several scroll frames. Finish it and then
+        // catch up to the newest window, instead of cancelling every fetch during a fling.
+        if (!force && viewJob?.isActive == true) return
         viewJob?.cancel()
         viewJob = viewModelScope.launch {
-            // a margin of half a screen on every side, so small scrolls need nothing new
-            val mx = w.width / 2
-            val my = w.height / 2
-            val first = e.view { cellAt(maxOf(0.0, w.x - mx), maxOf(0.0, w.y - my)) }
-            val last = e.view { cellAt(w.x + w.width + mx, w.y + w.height + my) }
-            val v = runCatching { e.view { viewport(first.row, first.col, last.row + 1u, last.col + 1u, 0f) } }.getOrNull() ?: return@launch
-            // the frozen rows over the visible columns, the frozen columns beside the visible rows
-            val sv = sheetView
-            val fr = sv?.frozenRows ?: 0u
-            val fc = sv?.frozenCols ?: 0u
-            frozenTop = if (fr > 0u) e.view { viewport(0u, first.col, fr - 1u, last.col + 1u, 0f) } else null
-            frozenLeft = if (fc > 0u) e.view { viewport(first.row, 0u, last.row + 1u, fc - 1u, 0f) } else null
-            frozenCorner = if (fr > 0u && fc > 0u) e.view { viewport(0u, 0u, fr - 1u, fc - 1u, 0f) } else null
-            if (force || viewport == null || v != viewport) viewport = v
-            loadCellPictures(e, listOfNotNull(v, frozenTop, frozenLeft, frozenCorner))
+            do {
+                val w = window ?: return@launch
+                val sv = sheetView ?: return@launch
+                val fr = sv.frozenRows
+                val fc = sv.frozenCols
+                val panes = runCatching {
+                    e.view {
+                        val mx = w.width / 2
+                        val my = w.height / 2
+                        val first = cellAt(maxOf(0.0, w.x - mx), maxOf(0.0, w.y - my))
+                        val last = cellAt(w.x + w.width + mx, w.y + w.height + my)
+                        val r = (last.row + 1u).coerceAtMost(sv.maxRows - 1u)
+                        val c = (last.col + 1u).coerceAtMost(sv.maxCols - 1u)
+                        GridPanes(
+                            viewport(first.row, first.col, r, c, 0f),
+                            if (fr > 0u) viewport(0u, first.col, fr - 1u, c, 0f) else null,
+                            if (fc > 0u) viewport(first.row, 0u, r, fc - 1u, 0f) else null,
+                            if (fr > 0u && fc > 0u) viewport(0u, 0u, fr - 1u, fc - 1u, 0f) else null,
+                        )
+                    }
+                }.getOrNull() ?: return@launch
+                // Publish the main and frozen panes together, on the UI thread.
+                viewport = panes.main
+                frozenTop = panes.top
+                frozenLeft = panes.left
+                frozenCorner = panes.corner
+                if (window == w || window?.let(::covered) == true) {
+                    loadCellPictures(e, listOfNotNull(panes.main, panes.top, panes.left, panes.corner))
+                }
+            } while (window != w && window?.let(::covered) == false)
         }
     }
+
+    private data class GridPanes(val main: Viewport, val top: Viewport?, val left: Viewport?, val corner: Viewport?)
 
     /** Decode the pictures in the cells of [views] that aren't yet (a few dozen at a time). */
     private suspend fun loadCellPictures(e: Engine, views: List<Viewport>) {
@@ -1396,6 +1627,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= side) sample *= 2
         return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
     }
+
+    internal suspend fun positionAt(x: Double, y: Double) = engine?.view { cellAt(x, y) }
 
     /** Where row [row] and column [col] start, for jumps (Go To, a new selection off screen). */
     suspend fun cellTopLeft(row: UInt, col: UInt): Pair<Double, Double>? {
@@ -1469,6 +1702,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** fx: start a formula in the active cell and show the function categories. */
     fun insertFunction() {
         if (!editing) beginEdit("=") else if (!editText.startsWith("=")) editText = "=$editText"
+        if (!editing) return
         keypad = false
         paletteOpen = true
         paletteTab = "Formulas"
@@ -1525,7 +1759,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 selection = done ?: return@launch
                 refresh(e)
-                revealTick++
+                if (then != "none") revealTick++
             } catch (t: Throwable) {
                 message = t.userMessage
             }
@@ -1674,6 +1908,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- sharing ----
 
+    /** Export a copy of the active sheet, keeping the workbook destination and dirty state. */
+    fun exportPdf(uri: Uri) = launchEngine { e ->
+        val app = getApplication<Application>()
+        val tmp = withContext(Dispatchers.IO) { File.createTempFile("sheet-", ".pdf", app.cacheDir) }
+        try {
+            e.command { execute("file.exportPdf", org.json.JSONObject().put("path", tmp.absolutePath).toString()) }
+            val ok = withContext(Dispatchers.IO) { WorkbookFiles.write(app, uri, tmp) }
+            tell(if (ok) "PDF exported." else "Could not write the PDF.")
+        } finally {
+            tmp.delete()
+        }
+    }
+
     /** Share the workbook as `xlsx` or `pdf` (a PDF of the active sheet) with another app. */
     fun share(format: String) = launchEngine { e ->
         val app = getApplication<Application>()
@@ -1694,11 +1941,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- a hardware keyboard ----
 
-    /** Move the selection by (`dr`, `dc`) cells; with [extend] stretch it (Shift+arrow). */
-    fun moveSelection(dr: Int, dc: Int, extend: Boolean = false) = launchEngine { e ->
+    private fun page(down: Boolean, extend: Boolean) = launchEngine { e ->
+        val sel = selection ?: return@launchEngine
+        val range = sel.ranges.lastOrNull()?.takeIf { extend }
+        val row = if (range == null) sel.activeRow else if (sel.activeRow == range.firstRow) range.lastRow else range.firstRow
+        val height = window?.height ?: return@launchEngine
+        val axis = GridAxis(frozenH, bounds.height, bounds.usedHeight, height)
+        val position = scrollY
+        val (delta, next) = e.view {
+            val top = rowTop(row)
+            val target = cellAt(0.0, top + if (down) height else -height).row
+            pageDelta(row, target, down) to axis.pageStart(position, top, rowTop(target))
+        }
+        moveSelection(delta, 0, extend, next)
+    }
+
+    private fun workbookEdge(end: Boolean, extend: Boolean) = launchEngine { e ->
+        val sheet = sheetView ?: return@launchEngine
+        val row = if (end) usedEnd(sheet.usedRows, sheet.maxRows) else 0u
+        val col = if (end) usedEnd(sheet.usedCols, sheet.maxCols) else 0u
         if (selectedObject != null) selectObject(null)
-        e.command { execute("selection.move", org.json.JSONObject().put("dr", dr).put("dc", dc).put("extend", extend).toString()) }
-        selection = e.command { selection() }
+        selection = e.command { select(row, col, extend) }
+        if (!end) {
+            scrollX = frozenW
+            scrollY = frozenH
+        }
+        finishNavigation(e, extend)
+    }
+
+    // Shift moves the corner opposite the active cell.
+    internal var revealCornerTick = -1
+        private set
+
+    /** Move the selection by (`dr`, `dc`) cells; with [extend] stretch it (Shift+arrow). */
+    fun moveSelection(dr: Int, dc: Int, extend: Boolean = false, pageTop: Double? = null) = launchEngine { e ->
+        if (selectedObject != null) selectObject(null)
+        selection = e.command {
+            execute("selection.move", org.json.JSONObject().put("dr", dr).put("dc", dc).put("extend", extend).toString())
+            selection()
+        }
+        if (pageTop != null) scrollY = pageTop
+        finishNavigation(e, extend)
+    }
+
+    private suspend fun finishNavigation(e: Engine, extend: Boolean) {
+        cellMenu = false
+        totalMenu = false
         format = e.command { cellFormat() }
         comment = e.command { comment() }
         link = e.command { link() }
@@ -1706,6 +1994,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pivotInfo = e.command { pivotInfo() }
         stats = e.view { selectionStats() }
         validation = e.command { validation() }
+        if (extend) revealCornerTick = revealTick + 1
         revealTick++
     }
 
@@ -1716,11 +2005,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ctrl = key.isCtrlPressed
         if (editing) {
             // keys that come before the formula bar has the focus (fast typing) still go into the edit
-            if (keypad) return false
             val ch = key.utf16CodePoint
             when {
                 k == androidx.compose.ui.input.key.Key.Enter || k == androidx.compose.ui.input.key.Key.NumPadEnter -> commitEdit(if (shift) "up" else "down")
+                k == androidx.compose.ui.input.key.Key.Tab -> commitEdit(if (shift) "left" else "right")
                 k == androidx.compose.ui.input.key.Key.Escape -> cancelEdit()
+                keypad -> return false
                 k == androidx.compose.ui.input.key.Key.Backspace -> editText = editText.dropLast(1)
                 ch > 31 && !ctrl && !key.isAltPressed -> editText += String(Character.toChars(ch))
                 else -> return false
@@ -1737,6 +2027,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ctrl && k == androidx.compose.ui.input.key.Key.I -> command("home.italic")
             ctrl && k == androidx.compose.ui.input.key.Key.U -> command("home.underline")
             ctrl && k == androidx.compose.ui.input.key.Key.F -> openFind()
+            ctrl && k == androidx.compose.ui.input.key.Key.MoveHome -> workbookEdge(false, shift)
+            ctrl && k == androidx.compose.ui.input.key.Key.MoveEnd -> workbookEdge(true, shift)
+            k == androidx.compose.ui.input.key.Key.PageUp -> page(false, shift)
+            k == androidx.compose.ui.input.key.Key.PageDown -> page(true, shift)
             k == androidx.compose.ui.input.key.Key.DirectionUp -> moveSelection(-1, 0, shift)
             k == androidx.compose.ui.input.key.Key.DirectionDown -> moveSelection(1, 0, shift)
             k == androidx.compose.ui.input.key.Key.DirectionLeft -> moveSelection(0, -1, shift)
@@ -2099,6 +2393,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         e.command { execute("selection.set", org.json.JSONObject().put("range", cell).toString()) }
         selection = e.command { selection() }
         format = e.command { cellFormat() }
+        stats = e.view { selectionStats() }
         revealTick++
     }
 
@@ -2112,6 +2407,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val cm = getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("cells", text))
         }
+        // Copy can change command availability without changing the workbook revision.
+        canPaste = e.command { disabledReason("edit.pasteSpecial") } == null
         cellMenu = false
         refresh(e)
     }

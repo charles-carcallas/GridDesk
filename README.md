@@ -1,106 +1,74 @@
-<p align="center">
-  <img src="assets/app-icon/gridcraft-1024.png" alt="GridCraft's app icon" width="128">
-</p>
+# GridDesk
 
-<h1 align="center">GridCraft for Android</h1>
+![GridDesk beta](https://img.shields.io/badge/GridDesk-0.0.1--beta-1E8A4C)
+![Android 10 or newer](https://img.shields.io/badge/Android-10%2B-15803d)
+![Kotlin and Jetpack Compose](https://img.shields.io/badge/UI-Kotlin%20%2B%20Jetpack%20Compose-6941c6)
+![Rust engine](https://img.shields.io/badge/engine-Rust-b45309)
+[![MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-475569)](#credits--license)
 
-<p align="center">
-  <b>GridCraft-android is an open-source spreadsheet app for Android, built on the same Rust engine, <a href="https://github.com/storytold/gridcraft">GridCraft</a>, as the desktop app, with a Kotlin/Jetpack Compose UI.</b><br>
-  Many credits to the original maintainers, <a href="https://github.com/storytold">storytold</a>.
-</p>
+**GridDesk is an offline spreadsheet app built for Android tablets.** On a large screen, you can edit a formula above the grid, compare values across frozen columns and check totals in the status bar without leaving the worksheet.
 
-<p align="center">
-  <a href="https://github.com/artcraft-android/gridcraft-android/releases"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/artcraft-android/gridcraft-android"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>
-</p>
+GridDesk is the spreadsheet app in Desk Suite. Its Kotlin and Jetpack Compose interface adapts to landscape and portrait layouts. The Rust engine opens workbooks and calculates formulas on your device. No account is required.
 
-<p align="center">
-  <img alt="Rust engine" src="https://img.shields.io/badge/engine-Rust-lightblue?style=flat&logo=rust&logoColor=white">
-  <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/UI-Kotlin%20%C2%B7%20Jetpack%20Compose-blue?style=flat">
-  <img alt="Minimum: Android 10 (API 29)" src="https://img.shields.io/badge/min-Android%2010%20%28API%2029%29-blue?style=flat">
-  <img alt="Target: Android 16 (API 36)" src="https://img.shields.io/badge/target-Android%2016%20%28API%2036%29-blue?style=flat">
-  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat">
-  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-lightblue?style=flat">
-</p>
+## Working on a tablet
 
-<p align="center">
-  <a href="#the-sheet">The sheet</a> ·
-  <a href="#formats-and-styles">Formats &amp; styles</a> ·
-  <a href="#charts-shapes-and-pictures">Charts, shapes &amp; pictures</a> ·
-  <a href="#data">Data</a> ·
-  <a href="#planned-features">Planned features</a> ·
-  <a href="#building-instructions">Building</a> ·
-  <a href="#license">License</a>
-</p>
+- **Find a workbook.** The landscape Home screen puts the Start and Settings navigation rail alongside search, quick actions and Browse Folders. Pin a folder through Android’s Storage Access Framework (SAF), browse its subfolders or star a recent workbook to add it to Favorites.
+- **Keep tools within reach.** The collapsible ribbon has seven tabs — Home, Insert, Draw, Formulas, Data, Review and View. Use Tell Me to find a command, or collapse the ribbon to show more rows.
+- **Edit formulas above the grid.** The name box shows the active cell or range. Use the function picker and live suggestions to build a formula, then confirm or cancel the edit.
+- **Check a range at a glance.** Select several cells to see Count in the status bar. Numeric selections also show Sum, Average, Min and Max. Worksheet tabs, the current sheet number and zoom controls stay within reach.
+- **Navigate large sheets.** Freeze rows or columns and drag either scrollbar to see a row or column badge. Pinch to zoom from 10% to 400%, or tap Reset for 100%. With a keyboard, use the arrow keys, Tab, Enter, Page Up, Page Down, Ctrl+Home and Ctrl+End.
+- **Choose a sheet background.** In View, switch between Dark Sheet and Light Sheet independently of the app theme. Dark Sheet preserves explicit cell fills and adjusts text contrast on screen. It leaves workbook formatting, printing and PDF output unchanged.
 
-<br>
+At widths below 600 dp, GridDesk switches to a compact phone palette. The View tab also includes the sheet background toggle.
 
-## The sheet
+## Working with data
 
-- Opens and saves `.xlsx`, and opens `.xlsm`, `.xltx`, `.xlsb`, `.xls`, `.ods` and `.csv`
-  workbooks; keeps what it doesn't edit (pivot caches, rich data, macros) as it found it.
-- A light sheet with the formula bar at the bottom, a floating command bar (sheets, Find, Sort &
-  Filter, Fill Color, the palette) and the palette's tabs: Home, Insert, Draw, Formulas, Data,
-  Review and View, with contextual tabs for tables, charts, shapes, pictures and PivotTables.
-- Over 500 functions, dynamic arrays, names, tables with structured references, and Tell Me to
-  find any command.
-- Drawing with the pen or a finger, comments and notes, freeze panes, outlines, Cards View for
-  tables, Share as PDF and printing.
+Start with a blank workbook or try the **Household Budget** template to explore formulas and a chart. You can sort and filter tables, apply number formats, insert charts and pictures, draw on a sheet and review comments. Share a workbook as `.xlsx`, export the active sheet as a PDF or print through Android.
 
-## Formats and styles
+### File compatibility
 
-- Fonts, sizes, borders as a 12-button grid with line styles and colours, fill and font colours
-  in theme and standard colours, alignment, wrap, merge and text direction.
-- Number formats with their own pages: negative numbers, currency symbols for every locale,
-  accounting, 18 date and 9 time formats, special formats; cell styles as a gallery of tiles.
+| Format | What GridDesk supports |
+| --- | --- |
+| `.xlsx` | Open, edit and save. GridDesk can update the original when Android grants write access. Use Save As to make a copy. |
+| `.csv`, `.tsv` | Import delimited text into cells. Save edits and formatting in a new `.xlsx` workbook. |
+| `.ods` | Import data only. Formulas become their last saved results and no longer recalculate. Formatting, charts and images are omitted. |
+| `.xls` | Import Excel 97–2003 (BIFF8) data and supported formulas. Formatting, charts and macros are omitted. Encrypted and older pre-BIFF8 files are unsupported. |
 
-## Charts, shapes and pictures
+GridDesk saves imported workbooks as `.xlsx` copies. Keep the source file and check complex formulas and formatting after conversion.
 
-- Every chart family of the phone app's gallery, previews drawn from your own data: column,
-  line, pie (and pie of pie, bar of pie, doughnut), bar, area, scatter and bubble, each with its
-  3-D forms; treemap, sunburst, histogram and Pareto, box and whisker, waterfall, funnel;
-  surface and contour, radar.
-- The Chart tab as the phone app's: each family's own Layout and Style galleries drawn in your
-  chart's type, Elements (axes, titles, labels, data table, error bars, gridlines, legend, lines,
-  trendlines) and 17 colour palettes; a selected chart marks its data on the sheet.
-- The full shapes gallery (lines and connectors, rectangles, basic shapes, block arrows,
-  equation shapes, flowchart, stars and banners, callouts), with Change Shape, Shape Styles,
-  fill, outline and size.
-- Pictures over the cells or in a cell, from the gallery or the camera.
+## Build an Android APK
 
-## Data
+GridDesk requires Android 10 (API 29) or newer and targets API 36. The release application ID is `com.desksuite.griddesk`. Debug builds use `com.desksuite.griddesk.debug`.
 
-- Sort and filter: by values, by number or text rules, and by cell colour.
-- AutoSum, Insert & Delete, Clear, Find and Select Range; show and hide detail.
+Install JDK 17 or newer, Android SDK Platform 37, Android NDK `29.0.14206865` and [rustup](https://rustup.rs/). Set `ANDROID_HOME` to your Android SDK directory. The [Rust toolchain file](rust-toolchain.toml) pins Rust 1.99.0 and the Android targets.
 
-## Planned features
+From the repository root, install the pinned tools, run the Android unit tests and build for a 64-bit ARM tablet.
 
-- Sheet View and the online features (sharing, co-authoring, data from picture, maps).
+```sh
+rustup toolchain install
+cargo install cargo-ndk --version 4.1.2 --locked
+cd apps/gridcraft-android/android
+./gradlew testDebugUnitTest
+./gradlew assembleRelease -Pgridcraft.abis=arm64-v8a
+```
 
-## Building Instructions
-*One Gradle command builds the whole app: it compiles the Rust engine with [cargo-ndk](https://github.com/bbqsrc/cargo-ndk), generates the Kotlin bindings and fetches the open fonts (Carlito, Caladea, Liberation) from pinned sources.*
+On Windows PowerShell, use these two commands for the Gradle steps.
 
-* Clone this repository
-* Make sure you have at least 4 GB of free disk space
-* enter `apps/gridcraft-android/android` and run `./gradlew assembleRelease`, or open that folder in Android Studio and press Run.
+```powershell
+.\gradlew.bat testDebugUnitTest
+.\gradlew.bat assembleRelease "-Pgridcraft.abis=arm64-v8a"
+```
 
-Build time dependencies:
+Gradle builds the Rust engine with cargo-ndk, generates the Kotlin bindings with UniFFI and bundles open fonts. The first build needs internet access for dependencies and fonts. The Android project retains the upstream directory and Gradle property names.
 
-<details>
-  <summary>required tools</summary>
+The release APK is written to `apps/gridcraft-android/android/app/build/outputs/apk/release/app-release.apk`. Without a configured release keystore, Gradle signs local release builds with the debug key for device testing. Use a private release key for distribution.
 
-  ```
-      rustup (it installs the Rust release and Android targets rust-toolchain.toml names)
-      cargo install cargo-ndk --version 4.1.2 --locked
-      Android SDK (API 37) and NDK 29.0.14206865
-      JDK 17 or newer
-  ```
-</details>
+For a debug APK with both ARM64 and x86-64 emulator support, run `./gradlew assembleDebug` or `.\gradlew.bat assembleDebug` in the Android project directory.
 
-## License
+## Credits & License
 
-GridCraft for Android is licensed under the MIT License or the Apache License, Version 2.0, at
-your option (`LICENSE-MIT`, `LICENSE-APACHE`). Third-party material is listed in `NOTICE` and
-`ATTRIBUTION.md`.
+GridDesk is a fork of [GridCraft for Android](https://github.com/bearcraft-studios/gridcraft-android) by the ArtCraft Team and GridCraft contributors. Its Rust spreadsheet engine comes from [GridCraft](https://github.com/storytold/gridcraft) by storytold and the GridCraft contributors.
 
-GridCraft for Android is not affiliated with or endorsed by Microsoft.
+GridDesk and its upstream code are dual-licensed under **MIT OR Apache-2.0**. You may choose the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE). See [NOTICE](NOTICE) and [ATTRIBUTION.md](ATTRIBUTION.md) for upstream credits and the separate licenses covering third-party materials.
+
+GridDesk is not affiliated with or endorsed by Microsoft. Microsoft Excel is a trademark of Microsoft Corporation.

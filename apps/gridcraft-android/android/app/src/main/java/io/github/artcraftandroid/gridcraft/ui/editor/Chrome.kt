@@ -29,6 +29,12 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -168,7 +174,7 @@ fun MoreSheet(vm: AppViewModel) {
  * enters and moves down). The arrow shows more lines, upwards.
  */
 @Composable
-fun FormulaBar(vm: AppViewModel) {
+fun FormulaBar(vm: AppViewModel, tablet: Boolean = false) {
     val sel = vm.selection
     val focus = remember { FocusRequester() }
     val expanded = vm.formulaExpanded
@@ -177,6 +183,7 @@ fun FormulaBar(vm: AppViewModel) {
         Modifier.fillMaxWidth().then(if (expanded) Modifier.heightIn(min = 40.dp, max = 160.dp) else Modifier.height(40.dp)).background(GridColors.FormulaFill).topEdge(GridColors.BarEdge).bottomEdge(GridColors.BarLine),
         verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
     ) {
+        if (tablet) TabletNameBox(vm)
         // fx: a formula, its function picked from the Formulas tab's categories
         Text(
             "fx",
@@ -230,7 +237,17 @@ fun FormulaBar(vm: AppViewModel) {
                 visualTransformation = if (vm.editText.startsWith("=")) RefColorsTransformation else androidx.compose.ui.text.input.VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { vm.commitEdit("down") }),
-                modifier = Modifier.weight(1f).then(if (expanded) Modifier.padding(vertical = 11.dp) else Modifier).focusRequester(focus),
+                modifier = Modifier.weight(1f).then(if (expanded) Modifier.padding(vertical = 11.dp) else Modifier)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.Tab -> vm.commitEdit(if (event.isShiftPressed) "left" else "right")
+                            Key.Enter, Key.NumPadEnter -> vm.commitEdit(if (event.isShiftPressed) "up" else "down")
+                            Key.Escape -> vm.cancelEdit()
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        true
+                    }.focusRequester(focus),
             )
             vm.pickerKind?.let { kind ->
                 BarButton((if (kind == "time") LucideIcons.Clock else LucideIcons.Calendar).glyph(), GridColors.OnBar, { vm.dialog = "pickDateTime" }, width = 40.dp, height = 40.dp, label = "Pick a Date or Time")
@@ -252,7 +269,7 @@ fun FormulaBar(vm: AppViewModel) {
                     Text(shown, color = GridColors.OnSettings, fontSize = 16.sp, maxLines = lines, overflow = TextOverflow.Ellipsis)
                 }
             }
-            BarButton(if (expanded) LucideIcons.ChevronDown.glyph() else LucideIcons.ChevronUp.glyph(), GridColors.OnBar, { vm.formulaExpanded = !expanded }, width = 48.dp, height = 40.dp, iconSize = 18.dp, label = "Expand Formula Bar")
+            BarButton(if (expanded == tablet) LucideIcons.ChevronUp.glyph() else LucideIcons.ChevronDown.glyph(), GridColors.OnBar, { vm.formulaExpanded = !expanded }, width = 48.dp, height = 40.dp, iconSize = 18.dp, label = "Expand Formula Bar")
         }
     }
 }
@@ -344,10 +361,11 @@ fun CommandBar(vm: AppViewModel) {
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun SheetsBar(vm: AppViewModel) {
+fun SheetsBar(vm: AppViewModel, tablet: Boolean = false) {
     val info = vm.info ?: return
-    Row(Modifier.fillMaxWidth().height(48.dp).background(GridColors.SheetsBar).topEdge(GridColors.BarEdge), verticalAlignment = Alignment.CenterVertically) {
-        Box(
+    val height = if (tablet) 38.dp else 48.dp
+    Row(Modifier.fillMaxWidth().height(height).background(GridColors.SheetsBar).topEdge(GridColors.BarEdge), verticalAlignment = Alignment.CenterVertically) {
+        if (!tablet) Box(
             Modifier.width(45.dp).fillMaxHeight().background(GridColors.SheetsToggle).clickable { vm.showSheetsBar(false) }.semantics { contentDescription = "Close Sheets Bar" },
             contentAlignment = Alignment.Center,
         ) {
@@ -382,7 +400,7 @@ fun SheetsBar(vm: AppViewModel) {
                 }
             }
         }
-        BarButton(LucideIcons.Plus.glyph(), GridColors.OnBar, vm::addSheet, width = 45.dp, height = 48.dp, label = "Add Sheet")
+        BarButton(LucideIcons.Plus.glyph(), GridColors.OnBar, vm::addSheet, enabled = !tablet || (!vm.editing && !info.structureLocked), width = 45.dp, height = height, label = "Add Sheet")
     }
 }
 
@@ -762,7 +780,7 @@ fun EditorDialog(vm: AppViewModel) {
             )
         }
         "closeUnsaved" -> AlertDialog(
-            onDismissRequest = { vm.dialog = null },
+            onDismissRequest = vm::cancelClose,
             title = { Text("Save changes?") },
             text = {
                 Text(
@@ -776,7 +794,7 @@ fun EditorDialog(vm: AppViewModel) {
             confirmButton = { TextButton(onClick = vm::saveAndClose) { Text(if (vm.readOnlyFile) "Save a Copy" else "Save") } },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { vm.dialog = null }) { Text("Cancel") }
+                    TextButton(onClick = vm::cancelClose) { Text("Cancel") }
                     TextButton(onClick = { vm.closeWorkbook(force = true) }) { Text("Don't Save") }
                 }
             },
